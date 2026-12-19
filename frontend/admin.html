@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admin Dashboard — DEJ</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/admin.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <div class="admin-container">
+    <header class="admin-header">
+      <div class="header-left">
+        <h1>DEJ Admin</h1>
+        <p id="adminWelcome">Welcome, admin</p>
+      </div>
+      <div class="header-right">
+        <button class="btn btn-secondary" id="logoutBtn">Log Out</button>
+      </div>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="dashboard">System Dashboard</button>
+      <button class="tab" data-tab="teachers">Teachers</button>
+      <button class="tab" data-tab="students">Students</button>
+      <button class="tab" data-tab="submissions">All Submissions</button>
+      <button class="tab" data-tab="disputes">Disputes</button>
+      <button class="tab" data-tab="purge">Purge Data</button>
+    </nav>
+
+    <!-- System Dashboard Tab -->
+    <section id="tab-dashboard" class="tab-panel active">
+      <div class="card">
+        <h2>System Overview</h2>
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-value" id="statTotalTeachers">—</div>
+            <div class="stat-label">Teachers</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" id="statTotalStudents">—</div>
+            <div class="stat-label">Students</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" id="statTotalAssignments">—</div>
+            <div class="stat-label">Assignments</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" id="statTotalSubmissions">—</div>
+            <div class="stat-label">Submissions</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" id="statOpenDisputes">—</div>
+            <div class="stat-label">Open Disputes</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" id="statAvgConfidence">—</div>
+            <div class="stat-label">Avg AI Confidence</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>AI Provider Status</h2>
+        <div id="aiProviderStatus">Loading...</div>
+      </div>
+
+      <div class="card">
+        <h2>Submissions by Status</h2>
+        <div class="chart-container">
+          <canvas id="statusChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Teachers Tab -->
+    <section id="tab-teachers" class="tab-panel">
+      <div class="card">
+        <h2>All Teachers</h2>
+        <div id="teachersList">Loading teachers...</div>
+      </div>
+    </section>
+
+    <!-- Students Tab -->
+    <section id="tab-students" class="tab-panel">
+      <div class="card">
+        <h2>All Students</h2>
+        <div id="studentsList">Loading students...</div>
+      </div>
+    </section>
+
+    <!-- All Submissions Tab -->
+    <section id="tab-submissions" class="tab-panel">
+      <div class="card">
+        <h2>All Submissions (Metadata Only)</h2>
+        <p class="small">Admin sees metadata only — no decrypted student writing, voice, or quote content.</p>
+        <div id="submissionsList">Loading submissions...</div>
+      </div>
+    </section>
+
+    <!-- Disputes Tab -->
+    <section id="tab-disputes" class="tab-panel">
+      <div class="card">
+        <h2>All Disputes</h2>
+        <div id="disputesList">Loading disputes...</div>
+      </div>
+    </section>
+
+    <!-- Purge Tab -->
+    <section id="tab-purge" class="tab-panel">
+      <div class="card danger-zone">
+        <h3>Global Unit Data Purge</h3>
+        <p>Permanently delete all student data for a unit across ALL teachers. This cannot be undone.</p>
+        <div class="form-group">
+          <label>Unit ID</label>
+          <input type="text" id="purgeUnitId" placeholder="e.g. a1b2c3d4">
+        </div>
+        <button type="button" class="btn btn-secondary" id="purgeBtn">Purge Unit Data</button>
+        <div id="purgeResult" class="status hidden"></div>
+      </div>
+    </section>
+  </div>
+
+  <script src="js/admin.js"></script>
+</body>
+</html>

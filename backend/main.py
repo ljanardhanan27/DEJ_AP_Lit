@@ -2,6 +2,7 @@ from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, F
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 from typing import List, Optional
 import json
 import uuid
@@ -18,6 +19,20 @@ from ai_providers import get_ai_response, evaluate_reading_check, SOCRATIC_SYSTE
 
 # Create database tables
 Base.metadata.create_all(bind=engine)
+
+# --- Migration: add role column if it doesn't exist (SQLite) ---
+def run_migrations():
+    try:
+        with engine.connect() as conn:
+            result = conn.execute(text("PRAGMA table_info(teachers)"))
+            columns = [row[1] for row in result.fetchall()]
+            if "role" not in columns:
+                conn.execute(text("ALTER TABLE teachers ADD COLUMN role VARCHAR(20) DEFAULT 'teacher'"))
+                conn.commit()
+    except Exception:
+        pass  # Migration may already be applied or table doesn't exist yet
+
+run_migrations()
 
 app = FastAPI(title="DEJ AP Lit Journal API")
 
@@ -42,43 +57,58 @@ def get_db():
         db.close()
 
 
-def get_current_teacher(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
     token = credentials.credentials
     payload = decode_token(token)
     if not payload:
         raise HTTPException(status_code=401, detail="Invalid token")
-    teacher = db.query(Teacher).filter(Teacher.id == payload.get("teacher_id")).first()
-    if not teacher:
-        raise HTTPException(status_code=401, detail="Teacher not found")
-    return teacher
+    user = db.query(Teacher).filter(Teacher.id == payload.get("teacher_id")).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+
+def require_teacher(user: Teacher = Depends(get_current_user)):
+    """Require teacher role (or admin can also access teacher routes)."""
+    if user.role not in ("teacher", "admin"):
+        raise HTTPException(status_code=403, detail="Teacher access required")
+    return user
+
+
+def require_admin(user: Teacher = Depends(get_current_user)):
+    """Require admin role only."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return user
 
 
 # --- Auth ---
 
 @app.post("/api/auth/register")
 def register_teacher(username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    """Public registration — only creates teacher accounts. Admin accounts must be created directly in the DB."""
     if db.query(Teacher).filter(Teacher.username == username).first():
         raise HTTPException(status_code=400, detail="Username already exists")
-    teacher = Teacher(username=username, password_hash=get_password_hash(password))
+    teacher = Teacher(username=username, password_hash=get_password_hash(password), role="teacher")
     db.add(teacher)
     db.commit()
     db.refresh(teacher)
-    return {"id": teacher.id, "username": teacher.username}
+    return {"id": teacher.id, "username": teacher.username, "role": teacher.role}
 
 
 @app.post("/api/auth/login")
-def login_teacher(username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
-    teacher = db.query(Teacher).filter(Teacher.username == username).first()
-    if not teacher or not verify_password(password, teacher.password_hash):
+def login(username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    user = db.query(Teacher).filter(Teacher.username == username).first()
+    if not user or not verify_password(password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    token = create_access_token({"teacher_id": teacher.id, "username": teacher.username})
-    return {"access_token": token, "token_type": "bearer"}
+    token = create_access_token({"teacher_id": user.id, "username": user.username, "role": user.role})
+    return {"access_token": token, "token_type": "bearer", "role": user.role, "user_id": user.id}
 
 
 # --- Teacher: Classes ---
 
 @app.post("/api/teacher/classes")
-def create_class(name: str = Form(...), db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+def create_class(name: str = Form(...), db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
     class_code = str(uuid.uuid4())[:8].upper()
     cls = Class(name=name, class_code=class_code, teacher_id=teacher.id)
     db.add(cls)
@@ -88,15 +118,18 @@ def create_class(name: str = Form(...), db: Session = Depends(get_db), teacher: 
 
 
 @app.get("/api/teacher/classes")
-def list_classes(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
-    classes = db.query(Class).filter(Class.teacher_id == teacher.id).all()
-    return [{"id": c.id, "name": c.name, "class_code": c.class_code} for c in classes]
+def list_classes(db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
+    if teacher.role == "admin":
+        classes = db.query(Class).all()
+    else:
+        classes = db.query(Class).filter(Class.teacher_id == teacher.id).all()
+    return [{"id": c.id, "name": c.name, "class_code": c.class_code, "teacher_id": c.teacher_id} for c in classes]
 
 
 # --- Teacher: Texts ---
 
 @app.post("/api/teacher/texts")
-def upload_text(title: str = Form(...), author: Optional[str] = Form(None), file: UploadFile = File(None), content: Optional[str] = Form(None), db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+def upload_text(title: str = Form(...), author: Optional[str] = Form(None), file: UploadFile = File(None), content: Optional[str] = Form(None), db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
     text_content = content or ""
     if file:
         text_content = file.file.read().decode("utf-8")
@@ -109,16 +142,22 @@ def upload_text(title: str = Form(...), author: Optional[str] = Form(None), file
 
 
 @app.get("/api/teacher/texts")
-def list_texts(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
-    texts = db.query(ReadingText).filter(ReadingText.teacher_id == teacher.id).all()
-    return [{"id": t.id, "title": t.title, "author": t.author} for t in texts]
+def list_texts(db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
+    if teacher.role == "admin":
+        texts = db.query(ReadingText).all()
+    else:
+        texts = db.query(ReadingText).filter(ReadingText.teacher_id == teacher.id).all()
+    return [{"id": t.id, "title": t.title, "author": t.author, "teacher_id": t.teacher_id} for t in texts]
 
 
 # --- Teacher: Generate Socratic questions ("Do a call") ---
 
 @app.post("/api/teacher/texts/{text_id}/generate-questions")
-def generate_questions(text_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
-    text_obj = db.query(ReadingText).filter(ReadingText.id == text_id, ReadingText.teacher_id == teacher.id).first()
+def generate_questions(text_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
+    if teacher.role == "admin":
+        text_obj = db.query(ReadingText).filter(ReadingText.id == text_id).first()
+    else:
+        text_obj = db.query(ReadingText).filter(ReadingText.id == text_id, ReadingText.teacher_id == teacher.id).first()
     if not text_obj:
         raise HTTPException(status_code=404, detail="Text not found")
 
@@ -179,7 +218,7 @@ def create_assignment(
     socratic_questions: str = Form("[]"),
     reading_check_questions: str = Form("[]"),
     db: Session = Depends(get_db),
-    teacher: Teacher = Depends(get_current_teacher),
+    teacher: Teacher = Depends(require_teacher),
 ):
     assignment = Assignment(
         title=title,
@@ -197,8 +236,11 @@ def create_assignment(
 
 
 @app.get("/api/teacher/assignments")
-def list_assignments(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
-    assignments = db.query(Assignment).filter(Assignment.teacher_id == teacher.id).all()
+def list_assignments(db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
+    if teacher.role == "admin":
+        assignments = db.query(Assignment).all()
+    else:
+        assignments = db.query(Assignment).filter(Assignment.teacher_id == teacher.id).all()
     result = []
     for a in assignments:
         cls = db.query(Class).filter(Class.id == a.class_id).first()
@@ -215,13 +257,17 @@ def list_assignments(db: Session = Depends(get_db), teacher: Teacher = Depends(g
             "total_students": len(submissions),
             "completed_count": len(completed),
             "created_at": a.created_at.isoformat() if a.created_at else None,
+            "teacher_id": a.teacher_id,
         })
     return result
 
 
 @app.get("/api/teacher/assignments/{assignment_id}/submissions")
-def get_submissions(assignment_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
-    assignment = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.teacher_id == teacher.id).first()
+def get_submissions(assignment_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
+    if teacher.role == "admin":
+        assignment = db.query(Assignment).filter(Assignment.id == assignment_id).first()
+    else:
+        assignment = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.teacher_id == teacher.id).first()
     if not assignment:
         raise HTTPException(status_code=404, detail="Assignment not found")
 
@@ -243,11 +289,14 @@ def get_submissions(assignment_id: int, db: Session = Depends(get_db), teacher: 
 
 
 @app.get("/api/teacher/assignments/{assignment_id}/export-csv")
-def export_csv(assignment_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+def export_csv(assignment_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
     import csv
     import io
 
-    assignment = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.teacher_id == teacher.id).first()
+    if teacher.role == "admin":
+        assignment = db.query(Assignment).filter(Assignment.id == assignment_id).first()
+    else:
+        assignment = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.teacher_id == teacher.id).first()
     if not assignment:
         raise HTTPException(status_code=404, detail="Assignment not found")
 
@@ -271,8 +320,11 @@ def export_csv(assignment_id: int, db: Session = Depends(get_db), teacher: Teach
 # --- Teacher: Disputes ---
 
 @app.get("/api/teacher/disputes")
-def list_disputes(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
-    disputes = db.query(Dispute).filter(Dispute.status == "open").all()
+def list_disputes(db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
+    if teacher.role == "admin":
+        disputes = db.query(Dispute).filter(Dispute.status == "open").all()
+    else:
+        disputes = db.query(Dispute).filter(Dispute.status == "open").all()
     result = []
     for d in disputes:
         student = db.query(Student).filter(Student.id == d.student_id).first()
@@ -287,7 +339,7 @@ def list_disputes(db: Session = Depends(get_db), teacher: Teacher = Depends(get_
 
 
 @app.post("/api/teacher/disputes/{dispute_id}/resolve")
-def resolve_dispute(dispute_id: int, response: str = Form(...), db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+def resolve_dispute(dispute_id: int, response: str = Form(...), db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
     dispute = db.query(Dispute).filter(Dispute.id == dispute_id).first()
     if not dispute:
         raise HTTPException(status_code=404, detail="Dispute not found")
@@ -301,9 +353,11 @@ def resolve_dispute(dispute_id: int, response: str = Form(...), db: Session = De
 # --- Teacher: Purge unit data ---
 
 @app.post("/api/teacher/units/{unit_id}/purge")
-def purge_unit(unit_id: str, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
-    # Delete all submissions for assignments in this unit
-    assignments = db.query(Assignment).filter(Assignment.unit_id == unit_id, Assignment.teacher_id == teacher.id).all()
+def purge_unit(unit_id: str, db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
+    if teacher.role == "admin":
+        assignments = db.query(Assignment).filter(Assignment.unit_id == unit_id).all()
+    else:
+        assignments = db.query(Assignment).filter(Assignment.unit_id == unit_id, Assignment.teacher_id == teacher.id).all()
     for a in assignments:
         db.query(Submission).filter(Submission.assignment_id == a.id).delete()
         db.delete(a)
@@ -491,6 +545,143 @@ def submit_dispute(submission_id: int, anonymous_id: str = Form(...), message: s
     db.add(dispute)
     db.commit()
     return {"status": "dispute_submitted"}
+
+
+# ============================================================
+# ADMIN ROUTES — Metadata only, no decrypted student content
+# ============================================================
+
+@app.get("/api/admin/health")
+def admin_health(user: Teacher = Depends(require_admin)):
+    """System health and API key status for admin oversight."""
+    # Check which AI keys are configured
+    import os
+    keys = {
+        "openrouter": bool(os.getenv("OPENROUTER_API_KEY")),
+        "groq": bool(os.getenv("GROQ_API_KEY")),
+        "gemini": bool(os.getenv("GEMINI_API_KEY")),
+        "huggingface": bool(os.getenv("HUGGINGFACE_API_KEY")),
+    }
+    return {
+        "status": "ok",
+        "database": "sqlite",
+        "ai_keys_configured": keys,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/api/admin/teachers")
+def admin_list_teachers(user: Teacher = Depends(require_admin), db: Session = Depends(get_db)):
+    teachers = db.query(Teacher).all()
+    return [
+        {
+            "id": t.id,
+            "username": t.username,
+            "role": t.role,
+            "email": t.email,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+        }
+        for t in teachers
+    ]
+
+
+@app.get("/api/admin/students")
+def admin_list_students(user: Teacher = Depends(require_admin), db: Session = Depends(get_db)):
+    students = db.query(Student).all()
+    result = []
+    for s in students:
+        cls = db.query(Class).filter(Class.id == s.class_id).first()
+        teacher = db.query(Teacher).filter(Teacher.id == cls.teacher_id).first() if cls else None
+        submissions = db.query(Submission).filter(Submission.student_id == s.id).all()
+        completed = [sub for sub in submissions if sub.status == "completed"]
+        result.append({
+            "id": s.id,
+            "anonymous_id": s.anonymous_id,
+            "class_name": cls.name if cls else "",
+            "class_code": cls.class_code if cls else "",
+            "teacher_name": teacher.username if teacher else "",
+            "total_submissions": len(submissions),
+            "completed_submissions": len(completed),
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+        })
+    return result
+
+
+@app.get("/api/admin/submissions")
+def admin_list_submissions(user: Teacher = Depends(require_admin), db: Session = Depends(get_db)):
+    """Metadata-only view of all submissions — no decrypted student content."""
+    submissions = db.query(Submission).all()
+    result = []
+    for s in submissions:
+        student = db.query(Student).filter(Student.id == s.student_id).first()
+        assignment = db.query(Assignment).filter(Assignment.id == s.assignment_id).first()
+        cls = db.query(Class).filter(Class.id == assignment.class_id).first() if assignment else None
+        teacher = db.query(Teacher).filter(Teacher.id == cls.teacher_id).first() if cls else None
+        result.append({
+            "id": s.id,
+            "student_anonymous_id": student.anonymous_id if student else "",
+            "assignment_title": assignment.title if assignment else "",
+            "class_name": cls.name if cls else "",
+            "teacher_name": teacher.username if teacher else "",
+            "status": s.status,
+            "ai_confidence_score": s.ai_confidence_score,
+            "final_grade": s.final_grade,
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+            "dispute_message": s.dispute_message,
+            "dispute_resolved": s.dispute_resolved,
+        })
+    return result
+
+
+@app.get("/api/admin/students/{student_id}/submissions")
+def admin_student_submissions(student_id: int, user: Teacher = Depends(require_admin), db: Session = Depends(get_db)):
+    """Metadata for one student's submissions — no decrypted content."""
+    student = db.query(Student).filter(Student.id == student_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    submissions = db.query(Submission).filter(Submission.student_id == student_id).all()
+    result = []
+    for s in submissions:
+        assignment = db.query(Assignment).filter(Assignment.id == s.assignment_id).first()
+        result.append({
+            "submission_id": s.id,
+            "assignment_title": assignment.title if assignment else "",
+            "status": s.status,
+            "ai_confidence_score": s.ai_confidence_score,
+            "final_grade": s.final_grade,
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+            "dispute_message": s.dispute_message,
+            "dispute_resolved": s.dispute_resolved,
+        })
+    return {"student": {"id": student.id, "anonymous_id": student.anonymous_id}, "submissions": result}
+
+
+@app.get("/api/admin/disputes")
+def admin_list_disputes(user: Teacher = Depends(require_admin), db: Session = Depends(get_db)):
+    disputes = db.query(Dispute).all()
+    result = []
+    for d in disputes:
+        student = db.query(Student).filter(Student.id == d.student_id).first()
+        result.append({
+            "id": d.id,
+            "student_anonymous_id": student.anonymous_id if student else "",
+            "message": d.message,
+            "teacher_response": d.teacher_response,
+            "status": d.status,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+            "resolved_at": d.resolved_at.isoformat() if d.resolved_at else None,
+        })
+    return result
+
+
+@app.post("/api/admin/units/{unit_id}/purge")
+def admin_purge_unit(unit_id: str, user: Teacher = Depends(require_admin), db: Session = Depends(get_db)):
+    assignments = db.query(Assignment).filter(Assignment.unit_id == unit_id).all()
+    for a in assignments:
+        db.query(Submission).filter(Submission.assignment_id == a.id).delete()
+        db.delete(a)
+    return {"purged_unit": unit_id}
 
 
 # --- Health ---

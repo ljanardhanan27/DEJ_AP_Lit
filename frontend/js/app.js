@@ -106,3 +106,38 @@ document.getElementById("studentJoinForm").addEventListener("submit", async (e) 
     showStatus(err.message, "error");
   }
 });
+
+// --- Admin Login ---
+document.getElementById("adminLoginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  hideStatus();
+  const username = document.getElementById("adminUsername").value;
+  const password = document.getElementById("adminPassword").value;
+
+  try {
+    const formData = new FormData();
+    formData.append("username", username);
+    formData.append("password", password);
+
+    const res = await fetch(`${API_BASE}/api/auth/login`, {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!res.ok) throw new Error("Invalid admin credentials");
+
+    const data = await res.json();
+    if (data.role !== "admin") {
+      throw new Error("This account is not an admin account");
+    }
+
+    localStorage.setItem("token", data.access_token);
+    localStorage.setItem("role", data.role);
+    localStorage.setItem("userType", "admin");
+    localStorage.setItem("userId", data.user_id);
+
+    window.location.href = "admin.html";
+  } catch (err) {
+    showStatus(err.message, "error");
+  }
+});
