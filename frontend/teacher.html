@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Teacher Dashboard — DEJ</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/teacher.css">
+</head>
+<body>
+  <div class="teacher-container">
+    <header class="teacher-header">
+      <div class="header-left">
+        <h1>DEJ Teacher</h1>
+        <p id="teacherWelcome">Welcome, teacher</p>
+      </div>
+      <div class="header-right">
+        <button class="btn btn-secondary" id="logoutBtn">Log Out</button>
+      </div>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="dashboard">Dashboard</button>
+      <button class="tab" data-tab="texts">Texts</button>
+      <button class="tab" data-tab="assignments">Assignments</button>
+      <button class="tab" data-tab="disputes">Disputes</button>
+      <button class="tab" data-tab="purge">Purge Data</button>
+    </nav>
+
+    <!-- Dashboard Tab -->
+    <section id="tab-dashboard" class="tab-panel active">
+      <div class="card">
+        <h2>My Classes</h2>
+        <div id="classesList">Loading classes...</div>
+      </div>
+
+      <div class="card">
+        <h2>Recent Assignments</h2>
+        <div id="recentAssignments">Loading assignments...</div>
+      </div>
+    </section>
+
+    <!-- Texts Tab -->
+    <section id="tab-texts" class="tab-panel">
+      <div class="card">
+        <h2>Upload Text</h2>
+        <form id="uploadTextForm">
+          <div class="form-group">
+            <label>Title</label>
+            <input type="text" id="textTitle" required>
+          </div>
+          <div class="form-group">
+            <label>Author (optional)</label>
+            <input type="text" id="textAuthor" placeholder="e.g. William Shakespeare">
+          </div>
+          <div class="form-group">
+            <label>Text File (.txt)</label>
+            <input type="file" id="textFile" accept=".txt,.md">
+          </div>
+          <div class="form-group">
+            <label>Or paste content</label>
+            <textarea id="textContent" rows="6" placeholder="Paste the text excerpt here..."></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary">Upload Text</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>My Texts</h2>
+        <div id="textsList">Loading texts...</div>
+      </div>
+    </section>
+
+    <!-- Assignments Tab -->
+    <section id="tab-assignments" class="tab-panel">
+      <div class="card">
+        <h2>Create Assignment</h2>
+        <form id="createAssignmentForm">
+          <div class="form-group">
+            <label>Assignment Title</label>
+            <input type="text" id="assignTitle" required>
+          </div>
+          <div class="form-group">
+            <label>Select Class</label>
+            <select id="assignClass" required></select>
+          </div>
+          <div class="form-group">
+            <label>Select Text</label>
+            <select id="assignText" required></select>
+          </div>
+          <button type="button" class="btn btn-secondary" id="generateQuestionsBtn">Do a Call — Generate Socratic Questions</button>
+          <div class="form-group" style="margin-top:12px;">
+            <label>Socratic Questions (JSON)</label>
+            <textarea id="socraticQuestions" rows="4" placeholder="[{&quot;id&quot;:1,&quot;question&quot;:&quot;...&quot;}]"></textarea>
+          </div>
+          <div class="form-group">
+            <label>Reading Check Questions (JSON)</label>
+            <textarea id="readingCheckQuestions" rows="3" placeholder="[{&quot;id&quot;:1,&quot;question&quot;:&quot;...&quot;}]"></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary">Create Assignment</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>All Assignments</h2>
+        <div id="assignmentsList">Loading assignments...</div>
+      </div>
+    </section>
+
+    <!-- Disputes Tab -->
+    <section id="tab-disputes" class="tab-panel">
+      <div class="card">
+        <h2>Open Disputes</h2>
+        <div id="disputesList">Loading disputes...</div>
+      </div>
+    </section>
+
+    <!-- Purge Tab -->
+    <section id="tab-purge" class="tab-panel">
+      <div class="card">
+        <h2>Purge Unit Data</h2>
+        <p class="small">Permanently delete all student data for a unit. This cannot be undone.</p>
+        <div class="form-group">
+          <label>Unit ID</label>
+          <input type="text" id="purgeUnitId" placeholder="e.g. a1b2c3d4">
+        </div>
+        <button type="button" class="btn btn-secondary" id="purgeBtn">Purge Unit Data</button>
+        <div id="purgeResult" class="status hidden"></div>
+      </div>
+    </section>
+  </div>
+
+  <script src="js/teacher.js"></script>
+</body>
+</html>

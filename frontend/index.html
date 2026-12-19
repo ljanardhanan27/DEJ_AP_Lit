@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DEJ — AP Lit Double-Entry Journal</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>DEJ</h1>
+      <p class="subtitle">AP Lit Double-Entry Journal</p>
+    </header>
+
+    <div class="card">
+      <h2>Log In</h2>
+      <form id="loginForm">
+        <div class="form-group">
+          <label>Username</label>
+          <input type="text" id="loginUsername" required>
+        </div>
+        <div class="form-group">
+          <label>Password</label>
+          <input type="password" id="loginPassword" required>
+        </div>
+        <button type="submit" class="btn btn-primary">Log In</button>
+      </form>
+      <p class="divider">Teacher account</p>
+    </div>
+
+    <div class="card">
+      <h2>Register Teacher</h2>
+      <form id="registerForm">
+        <div class="form-group">
+          <label>Choose Username</label>
+          <input type="text" id="regUsername" required>
+        </div>
+        <div class="form-group">
+          <label>Choose Password</label>
+          <input type="password" id="regPassword" required>
+        </div>
+        <button type="submit" class="btn btn-secondary">Create Account</button>
+      </form>
+    </div>
+
+    <div class="card student-card">
+      <h2>Student Access</h2>
+      <p class="small">Enter your class code and your anonymous ID to begin.</p>
+      <form id="studentJoinForm">
+        <div class="form-group">
+          <label>Class Code</label>
+          <input type="text" id="joinClassCode" placeholder="ABCD1234" required>
+        </div>
+        <div class="form-group">
+          <label>Your Anonymous ID</label>
+          <input type="text" id="joinAnonymousId" placeholder="e.g. student_abcd1234" required>
+        </div>
+        <button type="submit" class="btn btn-primary">Join Class</button>
+      </form>
+    </div>
+
+    <div id="statusMsg" class="status hidden"></div>
+
+    <footer>
+      <p>Data is encrypted and purged at the end of each unit. Only you and your teacher can see your work.</p>
+    </footer>
+  </div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>

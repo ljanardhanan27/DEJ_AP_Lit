@@ -1,0 +1,505 @@
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+from typing import List, Optional
+import json
+import uuid
+from datetime import datetime, timezone
+
+from database import SessionLocal, engine, Base
+from models import Teacher, Class, Student, ReadingText, Assignment, Submission, Dispute
+from auth import (
+    verify_password, get_password_hash, create_access_token,
+    decode_token,
+)
+from encryption import encrypt_value, decrypt_value
+from ai_providers import get_ai_response, evaluate_reading_check, SOCRATIC_SYSTEM_PROMPT
+
+# Create database tables
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(title="DEJ AP Lit Journal API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, restrict to your domain
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+security = HTTPBearer()
+
+
+# --- Dependencies ---
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def get_current_teacher(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
+    token = credentials.credentials
+    payload = decode_token(token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    teacher = db.query(Teacher).filter(Teacher.id == payload.get("teacher_id")).first()
+    if not teacher:
+        raise HTTPException(status_code=401, detail="Teacher not found")
+    return teacher
+
+
+# --- Auth ---
+
+@app.post("/api/auth/register")
+def register_teacher(username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    if db.query(Teacher).filter(Teacher.username == username).first():
+        raise HTTPException(status_code=400, detail="Username already exists")
+    teacher = Teacher(username=username, password_hash=get_password_hash(password))
+    db.add(teacher)
+    db.commit()
+    db.refresh(teacher)
+    return {"id": teacher.id, "username": teacher.username}
+
+
+@app.post("/api/auth/login")
+def login_teacher(username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    teacher = db.query(Teacher).filter(Teacher.username == username).first()
+    if not teacher or not verify_password(password, teacher.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    token = create_access_token({"teacher_id": teacher.id, "username": teacher.username})
+    return {"access_token": token, "token_type": "bearer"}
+
+
+# --- Teacher: Classes ---
+
+@app.post("/api/teacher/classes")
+def create_class(name: str = Form(...), db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    class_code = str(uuid.uuid4())[:8].upper()
+    cls = Class(name=name, class_code=class_code, teacher_id=teacher.id)
+    db.add(cls)
+    db.commit()
+    db.refresh(cls)
+    return {"id": cls.id, "name": cls.name, "class_code": cls.class_code}
+
+
+@app.get("/api/teacher/classes")
+def list_classes(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    classes = db.query(Class).filter(Class.teacher_id == teacher.id).all()
+    return [{"id": c.id, "name": c.name, "class_code": c.class_code} for c in classes]
+
+
+# --- Teacher: Texts ---
+
+@app.post("/api/teacher/texts")
+def upload_text(title: str = Form(...), author: Optional[str] = Form(None), file: UploadFile = File(None), content: Optional[str] = Form(None), db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    text_content = content or ""
+    if file:
+        text_content = file.file.read().decode("utf-8")
+    text_obj = ReadingText(title=title, author=author, teacher_id=teacher.id)
+    text_obj.set_content(text_content)
+    db.add(text_obj)
+    db.commit()
+    db.refresh(text_obj)
+    return {"id": text_obj.id, "title": text_obj.title, "author": text_obj.author}
+
+
+@app.get("/api/teacher/texts")
+def list_texts(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    texts = db.query(ReadingText).filter(ReadingText.teacher_id == teacher.id).all()
+    return [{"id": t.id, "title": t.title, "author": t.author} for t in texts]
+
+
+# --- Teacher: Generate Socratic questions ("Do a call") ---
+
+@app.post("/api/teacher/texts/{text_id}/generate-questions")
+def generate_questions(text_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    text_obj = db.query(ReadingText).filter(ReadingText.id == text_id, ReadingText.teacher_id == teacher.id).first()
+    if not text_obj:
+        raise HTTPException(status_code=404, detail="Text not found")
+
+    content = text_obj.get_content()
+    excerpt = content[:3000]  # limit context
+
+    prompt = f"""Based on this text excerpt, generate 3-5 Socratic questions for students to discuss, plus 3 reading-check questions to verify they read it.
+
+Text excerpt:
+{excerpt}
+
+Return JSON:
+{{
+  "socratic_questions": [
+    {{"id": 1, "question": "open-ended question about the text"}},
+    ...
+  ],
+  "reading_check_questions": [
+    {{"id": 1, "question": "basic question to verify reading"}},
+    ...
+  ]
+}}"""
+
+    try:
+        import asyncio
+        response = asyncio.run(get_ai_response(prompt, SOCRATIC_SYSTEM_PROMPT))
+        start = response.find("{")
+        end = response.rfind("}") + 1
+        if start >= 0 and end > start:
+            data = json.loads(response[start:end])
+        else:
+            raise ValueError("No JSON in response")
+    except Exception:
+        # Fallback questions
+        data = {
+            "socratic_questions": [
+                {"id": 1, "question": "What stands out to you most in this passage, and why?"},
+                {"id": 2, "question": "How does this character's choice reveal something about their values?"},
+                {"id": 3, "question": "What does this passage suggest about the larger themes of the work?"},
+            ],
+            "reading_check_questions": [
+                {"id": 1, "question": "Who are the main characters mentioned in this excerpt?"},
+                {"id": 2, "question": "What is the setting or situation described?"},
+                {"id": 3, "question": "What happens at the end of this excerpt?"},
+            ],
+        }
+
+    return data
+
+
+# --- Teacher: Assignments ---
+
+@app.post("/api/teacher/assignments")
+def create_assignment(
+    title: str = Form(...),
+    text_id: int = Form(...),
+    class_id: int = Form(...),
+    socratic_questions: str = Form("[]"),
+    reading_check_questions: str = Form("[]"),
+    db: Session = Depends(get_db),
+    teacher: Teacher = Depends(get_current_teacher),
+):
+    assignment = Assignment(
+        title=title,
+        text_id=text_id,
+        class_id=class_id,
+        teacher_id=teacher.id,
+        socratic_questions=socratic_questions,
+        reading_check_questions=reading_check_questions,
+        unit_id=str(uuid.uuid4())[:8],
+    )
+    db.add(assignment)
+    db.commit()
+    db.refresh(assignment)
+    return {"id": assignment.id, "title": assignment.title, "unit_id": assignment.unit_id}
+
+
+@app.get("/api/teacher/assignments")
+def list_assignments(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    assignments = db.query(Assignment).filter(Assignment.teacher_id == teacher.id).all()
+    result = []
+    for a in assignments:
+        cls = db.query(Class).filter(Class.id == a.class_id).first()
+        text = db.query(ReadingText).filter(ReadingText.id == a.text_id).first()
+        submissions = db.query(Submission).filter(Submission.assignment_id == a.id).all()
+        completed = [s for s in submissions if s.status == "completed"]
+        result.append({
+            "id": a.id,
+            "title": a.title,
+            "class_name": cls.name if cls else "",
+            "text_title": text.title if text else "",
+            "unit_id": a.unit_id,
+            "is_active": a.is_active,
+            "total_students": len(submissions),
+            "completed_count": len(completed),
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+        })
+    return result
+
+
+@app.get("/api/teacher/assignments/{assignment_id}/submissions")
+def get_submissions(assignment_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    assignment = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.teacher_id == teacher.id).first()
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+
+    submissions = db.query(Submission).filter(Submission.assignment_id == assignment_id).all()
+    result = []
+    for s in submissions:
+        student = db.query(Student).filter(Student.id == s.student_id).first()
+        result.append({
+            "id": s.id,
+            "student_anonymous_id": student.anonymous_id if student else "",
+            "status": s.status,
+            "ai_confidence_score": s.ai_confidence_score,
+            "final_grade": s.final_grade,
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+            "dispute_message": s.dispute_message,
+            "dispute_resolved": s.dispute_resolved,
+        })
+    return result
+
+
+@app.get("/api/teacher/assignments/{assignment_id}/export-csv")
+def export_csv(assignment_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    import csv
+    import io
+
+    assignment = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.teacher_id == teacher.id).first()
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+
+    submissions = db.query(Submission).filter(Submission.assignment_id == assignment_id).all()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Student ID", "Status", "AI Confidence Score", "Final Grade", "Completed At"])
+    for s in submissions:
+        student = db.query(Student).filter(Student.id == s.student_id).first()
+        writer.writerow([
+            student.anonymous_id if student else "",
+            s.status,
+            s.ai_confidence_score or "",
+            s.final_grade or "",
+            s.completed_at.isoformat() if s.completed_at else "",
+        ])
+
+    return {"csv": output.getvalue()}
+
+
+# --- Teacher: Disputes ---
+
+@app.get("/api/teacher/disputes")
+def list_disputes(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    disputes = db.query(Dispute).filter(Dispute.status == "open").all()
+    result = []
+    for d in disputes:
+        student = db.query(Student).filter(Student.id == d.student_id).first()
+        result.append({
+            "id": d.id,
+            "student_anonymous_id": student.anonymous_id if student else "",
+            "message": d.message,
+            "status": d.status,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        })
+    return result
+
+
+@app.post("/api/teacher/disputes/{dispute_id}/resolve")
+def resolve_dispute(dispute_id: int, response: str = Form(...), db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    dispute = db.query(Dispute).filter(Dispute.id == dispute_id).first()
+    if not dispute:
+        raise HTTPException(status_code=404, detail="Dispute not found")
+    dispute.teacher_response = response
+    dispute.status = "resolved"
+    dispute.resolved_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"status": "resolved"}
+
+
+# --- Teacher: Purge unit data ---
+
+@app.post("/api/teacher/units/{unit_id}/purge")
+def purge_unit(unit_id: str, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+    # Delete all submissions for assignments in this unit
+    assignments = db.query(Assignment).filter(Assignment.unit_id == unit_id, Assignment.teacher_id == teacher.id).all()
+    for a in assignments:
+        db.query(Submission).filter(Submission.assignment_id == a.id).delete()
+        db.delete(a)
+    return {"purged_unit": unit_id}
+
+
+# --- Student: Join class ---
+
+@app.post("/api/student/join")
+def student_join(class_code: str = Form(...), db: Session = Depends(get_db)):
+    cls = db.query(Class).filter(Class.class_code == class_code).first()
+    if not cls:
+        raise HTTPException(status_code=404, detail="Invalid class code")
+    anonymous_id = f"student_{uuid.uuid4().hex[:8]}"
+    student = Student(anonymous_id=anonymous_id, class_id=cls.id)
+    db.add(student)
+    db.commit()
+    db.refresh(student)
+    return {"anonymous_id": student.anonymous_id, "class_id": cls.id, "class_name": cls.name}
+
+
+# --- Student: Get assignment ---
+
+@app.get("/api/student/assignments/{assignment_id}")
+def get_student_assignment(assignment_id: int, anonymous_id: str, db: Session = Depends(get_db)):
+    student = db.query(Student).filter(Student.anonymous_id == anonymous_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    assignment = db.query(Assignment).filter(Assignment.id == assignment_id).first()
+    if not assignment or not assignment.is_active:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+
+    # Verify student is in the class
+    if student.class_id != assignment.class_id:
+        raise HTTPException(status_code=403, detail="Not in this class")
+
+    text_obj = db.query(ReadingText).filter(ReadingText.id == assignment.text_id).first()
+
+    # Check existing submission
+    submission = db.query(Submission).filter(
+        Submission.student_id == student.id,
+        Submission.assignment_id == assignment_id,
+    ).first()
+
+    reading_check_qs = json.loads(assignment.reading_check_questions) if assignment.reading_check_questions else []
+    socratic_qs = json.loads(assignment.socratic_questions) if assignment.socratic_questions else []
+
+    return {
+        "assignment": {
+            "id": assignment.id,
+            "title": assignment.title,
+            "text_title": text_obj.title if text_obj else "",
+            "text_author": text_obj.author if text_obj else "",
+            "text_content": text_obj.get_content() if text_obj else "",
+            "reading_check_questions": reading_check_qs,
+            "socratic_questions": socratic_qs,
+        },
+        "submission": {
+            "id": submission.id if submission else None,
+            "status": submission.status if submission else None,
+            "reading_check_answers": json.loads(decrypt_value(submission.reading_check_answers)) if submission and submission.reading_check_answers else None,
+            "dialogue_turns": json.loads(decrypt_value(submission.dialogue_turns)) if submission and submission.dialogue_turns else None,
+            "annotations": json.loads(decrypt_value(submission.annotations)) if submission and submission.annotations else None,
+            "quotes": json.loads(decrypt_value(submission.quotes)) if submission and submission.quotes else None,
+            "ai_confidence_score": submission.ai_confidence_score,
+            "final_grade": submission.final_grade,
+        },
+    }
+
+
+# --- Student: Submit reading check ---
+
+@app.post("/api/student/submissions/{submission_id}/reading-check")
+def submit_reading_check(submission_id: int, anonymous_id: str = Form(...), answers: str = Form(...), db: Session = Depends(get_db)):
+    student = db.query(Student).filter(Student.anonymous_id == anonymous_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    submission = db.query(Submission).filter(Submission.id == submission_id, Submission.student_id == student.id).first()
+    if not submission:
+        raise HTTPException(status_code=404, detail="Submission not found")
+
+    answers_list = json.loads(answers)
+    submission.reading_check_answers = encrypt_value(json.dumps(answers_list))
+    submission.status = "reading_check"
+    db.commit()
+
+    # Evaluate with AI
+    eval_result = asyncio.run(evaluate_reading_check(answers_list))
+    submission.ai_confidence_score = eval_result.get("confidence_score")
+    submission.ai_weak_points = encrypt_value(json.dumps(eval_result.get("weak_points", [])))
+    submission.ai_reading_check_eval = encrypt_value(json.dumps(eval_result.get("reading_check_eval", "")))
+    submission.status = "dialogue"
+    db.commit()
+
+    return {
+        "confidence_score": submission.ai_confidence_score,
+        "weak_points": eval_result.get("weak_points", []),
+    }
+
+
+# --- Student: Save dialogue turn ---
+
+@app.post("/api/student/submissions/{submission_id}/dialogue")
+def save_dialogue_turn(submission_id: int, anonymous_id: str = Form(...), turn: str = Form(...), db: Session = Depends(get_db)):
+    student = db.query(Student).filter(Student.anonymous_id == anonymous_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    submission = db.query(Submission).filter(Submission.id == submission_id, Submission.student_id == student.id).first()
+    if not submission:
+        raise HTTPException(status_code=404, detail="Submission not found")
+
+    turn_data = json.loads(turn)
+    existing = json.loads(decrypt_value(submission.dialogue_turns)) if submission.dialogue_turns else []
+    existing.append(turn_data)
+    submission.dialogue_turns = encrypt_value(json.dumps(existing))
+
+    # Count dialogue turns — if 4+ completed, mark as completed
+    student_turns = [t for t in existing if t.get("speaker") == "student"]
+    if len(student_turns) >= 4:
+        submission.status = "completed"
+        submission.completed_at = datetime.now(timezone.utc)
+        submission.final_grade = min(10, 3 + len(student_turns))  # grade rises with conversation depth
+
+    db.commit()
+    return {"status": submission.status, "turn_count": len(student_turns)}
+
+
+# --- Student: Save annotation ---
+
+@app.post("/api/student/submissions/{submission_id}/annotation")
+def save_annotation(submission_id: int, anonymous_id: str = Form(...), annotation: str = Form(...), db: Session = Depends(get_db)):
+    student = db.query(Student).filter(Student.anonymous_id == anonymous_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    submission = db.query(Submission).filter(Submission.id == submission_id, Submission.student_id == student.id).first()
+    if not submission:
+        raise HTTPException(status_code=404, detail="Submission not found")
+
+    ann = json.loads(annotation)
+    existing = json.loads(decrypt_value(submission.annotations)) if submission.annotations else []
+    existing.append(ann)
+    submission.annotations = encrypt_value(json.dumps(existing))
+    db.commit()
+    return {"saved": True}
+
+
+# --- Student: Save quote ---
+
+@app.post("/api/student/submissions/{submission_id}/quote")
+def save_quote(submission_id: int, anonymous_id: str = Form(...), quote: str = Form(...), db: Session = Depends(get_db)):
+    student = db.query(Student).filter(Student.anonymous_id == anonymous_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    submission = db.query(Submission).filter(Submission.id == submission_id, Submission.student_id == student.id).first()
+    if not submission:
+        raise HTTPException(status_code=404, detail="Submission not found")
+
+    q = json.loads(quote)
+    existing = json.loads(decrypt_value(submission.quotes)) if submission.quotes else []
+    existing.append(q)
+    submission.quotes = encrypt_value(json.dumps(existing))
+    db.commit()
+    return {"saved": True}
+
+
+# --- Student: Submit dispute ---
+
+@app.post("/api/student/submissions/{submission_id}/dispute")
+def submit_dispute(submission_id: int, anonymous_id: str = Form(...), message: str = Form(...), db: Session = Depends(get_db)):
+    student = db.query(Student).filter(Student.anonymous_id == anonymous_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    submission = db.query(Submission).filter(Submission.id == submission_id, Submission.student_id == student.id).first()
+    if not submission:
+        raise HTTPException(status_code=404, detail="Submission not found")
+
+    submission.dispute_message = message
+    dispute = Dispute(submission_id=submission.id, student_id=student.id, message=message)
+    db.add(dispute)
+    db.commit()
+    return {"status": "dispute_submitted"}
+
+
+# --- Health ---
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)

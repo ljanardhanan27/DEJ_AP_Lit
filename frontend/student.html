@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Student — DEJ Journal</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/student.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+</head>
+<body>
+  <div class="student-container">
+    <header class="student-header">
+      <div class="header-left">
+        <h1>DEJ Journal</h1>
+        <p id="studentInfo">Student ID: <span id="anonIdDisplay">—</span></p>
+      </div>
+      <div class="header-right">
+        <button class="btn btn-secondary" id="logoutBtn">Log Out</button>
+        <button class="btn btn-primary" id="downloadPdfBtn">Download PDF Journal</button>
+      </div>
+    </header>
+
+    <div class="student-main">
+      <!-- Left: Text + Annotation -->
+      <div class="panel text-panel">
+        <div class="panel-header">
+          <h2 id="panelTitle">Reading</h2>
+          <span class="status-badge" id="stepBadge">Step 1: Reading Check</span>
+        </div>
+
+        <!-- Text excerpt -->
+        <div class="text-excerpt" id="textExcerpt">
+          <p class="empty">Loading text...</p>
+        </div>
+
+        <!-- Reading Check -->
+        <div id="readingCheckSection" class="section">
+          <h3>Reading Check</h3>
+          <p class="small">Answer these briefly to show you've read the text.</p>
+          <div id="readingCheckQuestions"></div>
+          <button class="btn btn-primary" id="submitReadingCheck">Submit Reading Check</button>
+        </div>
+
+        <!-- Socratic Dialogue -->
+        <div id="socraticSection" class="section hidden">
+          <h3>Socratic Dialogue</h3>
+          <p class="small">Answer the question. Then respond to the follow-up. (Max 4 turns)</p>
+          <div id="dialogueContainer"></div>
+          <div id="aiQuestionDisplay"></div>
+          <div class="form-group">
+            <label>Your Response</label>
+            <textarea id="studentDialogueResponse" rows="3" placeholder="Type your answer..."></textarea>
+          </div>
+          <button class="btn btn-primary" id="sendDialogueTurn">Send Response</button>
+        </div>
+
+        <!-- Annotation tools -->
+        <div id="annotationSection" class="section hidden">
+          <h3>Annotate</h3>
+          <p class="small">Highlight text to capture a quote. Add your thoughts below.</p>
+          <div class="annotation-tools">
+            <button class="btn btn-secondary" id="voiceBtn">🎤 Record Voice Note</button>
+            <span id="voiceStatus" class="small"></span>
+          </div>
+          <div class="form-group">
+            <label>Your Annotation</label>
+            <textarea id="annotationText" rows="3" placeholder="Write your thoughts about the highlighted text..."></textarea>
+          </div>
+          <div class="form-group">
+            <label>Quote (auto-captured from highlight)</label>
+            <input type="text" id="quoteText" readonly placeholder="Select text in the excerpt above">
+          </div>
+          <div class="form-group">
+            <label>Page Number</label>
+            <input type="text" id="quotePage" placeholder="e.g. 42">
+          </div>
+          <button class="btn btn-primary" id="saveAnnotation">Save Annotation + Quote</button>
+        </div>
+
+        <!-- Saved items -->
+        <div id="savedSection" class="section">
+          <h3>Your Journal Entries</h3>
+          <div id="journalEntries"></div>
+        </div>
+      </div>
+
+      <!-- Right: Progress -->
+      <div class="panel progress-panel">
+        <div class="panel-header">
+          <h2>Progress</h2>
+        </div>
+        <div class="progress-card">
+          <div class="progress-item">
+            <span class="label">Reading Check</span>
+            <span class="value" id="progressReading">—</span>
+          </div>
+          <div class="progress-item">
+            <span class="label">Dialogue Turns</span>
+            <span class="value" id="progressDialogue">0/4</span>
+          </div>
+          <div class="progress-item">
+            <span class="label">Annotations</span>
+            <span class="value" id="progressAnnotations">0</span>
+          </div>
+          <div class="progress-item">
+            <span class="label">Quotes</span>
+            <span class="value" id="progressQuotes">0</span>
+          </div>
+          <div class="progress-item">
+            <span class="label">AI Confidence</span>
+            <span class="value" id="progressConfidence">—</span>
+          </div>
+          <div class="progress-item">
+            <span class="label">Final Grade</span>
+            <span class="value" id="progressGrade">—</span>
+          </div>
+        </div>
+
+        <div class="dispute-card">
+          <h3>Dispute Your Grade</h3>
+          <p class="small">Think your grade is too low? Send a message to your teacher.</p>
+          <textarea id="disputeMessage" rows="3" placeholder="I did better than this because..."></textarea>
+          <button class="btn btn-secondary" id="submitDispute">Send Dispute</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/student.js"></script>
+</body>
+</html>
