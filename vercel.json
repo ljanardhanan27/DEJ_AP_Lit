@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "builds": [
+    { "src": "frontend/index.html", "use": "@vercel/static" },
+    { "src": "frontend/teacher.html", "use": "@vercel/static" },
+    { "src": "frontend/student.html", "use": "@vercel/static" },
+    { "src": "frontend/admin.html", "use": "@vercel/static" },
+    { "src": "frontend/css/(.*)", "use": "@vercel/static" },
+    { "src": "frontend/js/(.*)", "use": "@vercel/static" },
+    { "src": "frontend/assets/(.*)", "use": "@vercel/static" }
+  ],
+  "routes": [
+    { "src": "/(.*)", "dest": "/frontend/$1" }
+  ]
+}

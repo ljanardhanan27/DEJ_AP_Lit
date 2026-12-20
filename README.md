@@ -12,60 +12,92 @@ A free, privacy-focused web app for AP Literature classes. Students read texts a
 - **Quote capture** — highlight text, auto-captures quote + page + author
 - **PDF export** — single-page, two-column double-entry journal (client-side jsPDF)
 - **Teacher dashboard** — completion status, weak points, gradebook CSV export, dispute queue
+- **Admin dashboard** — system overview, all teachers/students, metadata-only submissions, disputes, global purge
 - **Data privacy** — encrypted at rest, unit-bounded, teacher-purged, peer-anonymous
 
 ## Tech Stack
 
-- **Backend:** Python FastAPI + SQLite (encrypted fields)
+- **Backend:** Python FastAPI + PostgreSQL (encrypted fields)
 - **Frontend:** Vanilla HTML/CSS/JS + IndexedDB (offline support)
 - **AI:** Multi-provider free fallback (OpenRouter `:free` → Groq → Gemini → Hugging Face)
 - **PDF:** Client-side jsPDF
 - **Voice:** Browser Web Speech API / MediaRecorder
+- **Hosting:** Vercel (frontend) + Render (backend + database)
 
-## Setup
+## Deployment (Free)
 
-### 1. Clone and install
+### Option A: Render + Vercel (Recommended)
+
+#### 1. Backend on Render
+
+1. Create an account at [Render](https://render.com)
+2. Connect your GitHub repo: `https://github.com/ljanardhanan27/DEJ_AP_Lit.git`
+3. Create a **PostgreSQL database** named `dej-ap-lit-db` (free tier)
+4. Create a **Web Service** named `dej-ap-lit-backend`:
+   - Build command: `pip install -r backend/requirements.txt`
+   - Start command: `cd backend && python main.py`
+   - Runtime: Python
+5. Set environment variables in the Render dashboard:
+
+| Variable | Value |
+|----------|-------|
+| `DATABASE_URL` | Auto-provided by Render |
+| `SECRET_KEY` | Any random string (generate: `python -c "import secrets; print(secrets.token_hex(32))"`) |
+| `ENCRYPTION_KEY` | Generate: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
+| `CORS_ORIGINS` | `https://your-app.vercel.app` (your Vercel URL) |
+| `OPENROUTER_API_KEY` | Get free key at https://openrouter.ai |
+| `GROQ_API_KEY` | Get free key at https://console.groq.com |
+| `GEMINI_API_KEY` | Get free key at https://aistudio.google.com |
+| `HUGGINGFACE_API_KEY` | Get free key at https://huggingface.co |
+| `PORT` | `10000` |
+
+6. Deploy. Your backend URL will be: `https://dej-ap-lit-backend.onrender.com`
+
+#### 2. Frontend on Vercel
+
+1. Create an account at [Vercel](https://vercel.com)
+2. Connect your GitHub repo
+3. Import the project — Vercel will detect `vercel.json` and deploy the static frontend
+4. Set the API base URL: In your Vercel frontend, you can set `window.API_BASE` in the browser console, or update `frontend/js/*.js` to point to your Render backend URL before deploying.
+
+#### 3. Create Admin Account
+
+After deployment, create the admin user directly in the database:
 
 ```bash
-git clone https://github.com/ljanardhanan27/DEJ_AP_Lit.git
-cd DEJ_AP_Lit/backend
-pip install -r requirements.txt
-cp .env.example .env
+# Connect to your Render PostgreSQL database, then:
+INSERT INTO teachers (username, password_hash, role, email, created_at)
+VALUES ('admin', crypt('admin123', gen_salt('bf')), 'admin', 'admin@dej.local', NOW());
 ```
 
-### 2. Configure `.env`
+Or use a database client to connect to your Render DB and insert the admin user.
 
-Set `SECRET_KEY` to a random string. Generate `ENCRYPTION_KEY`:
-
-```bash
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-```
-
-Add free AI API keys (all optional — app works with fallbacks):
-- `OPENROUTER_API_KEY` — https://openrouter.ai
-- `GROQ_API_KEY` — https://console.groq.com
-- `GEMINI_API_KEY` — https://aistudio.google.com
-- `HUGGINGFACE_API_KEY` — https://huggingface.co
-
-### 3. Run the backend
+### Option B: Local Development
 
 ```bash
 cd backend
+pip install -r requirements.txt
+cp .env.example .env
+# Edit .env with your settings
 python main.py
 ```
 
-API runs at `http://localhost:8000`.
-
-### 4. Serve the frontend
-
-Open `frontend/index.html` in a browser, or serve with any static server:
+Backend runs at `http://localhost:8001`.
 
 ```bash
 cd frontend
-python -m http.server 8080
+python -m http.server 8081
 ```
 
-Update `API_BASE` in `frontend/js/app.js`, `frontend/js/teacher.js`, and `frontend/js/student.js` to point to your deployed backend URL.
+Frontend runs at `http://localhost:8081`.
+
+## Login Credentials
+
+| Role | Username | Password | How to create |
+|------|----------|----------|---------------|
+| Admin | `admin` | `admin123` | Insert directly into database |
+| Teacher | (register via UI) | (set at registration) | Register at frontend landing page |
+| Student | (class code + anonymous ID) | (none) | Join with class code from teacher |
 
 ## Data Flow
 
@@ -73,10 +105,15 @@ Update `API_BASE` in `frontend/js/app.js`, `frontend/js/teacher.js`, and `fronte
 2. Teacher creates assignment → shares class code with students
 3. Students join with class code → read text → reading check → Socratic dialogue (3–4 turns) → annotate → capture quotes
 4. Teacher views dashboard → sees who completed, AI confidence scores, weak points → exports CSV → resolves disputes → purges unit data when done
+5. Admin views system overview → monitors all teachers/students → metadata only (no student content)
 
 ## Cost
 
-$0 for teachers and students. The builder may incur minimal cost if using paid AI tiers, but all free tiers are supported via fallback chain.
+$0 for teachers and students. All free tiers:
+- Vercel frontend: Free
+- Render backend: Free tier (spins down after 15 min inactivity, ~30s wake-up)
+- Render PostgreSQL: Free tier
+- AI providers: Free tiers via fallback chain
 
 ## License
 

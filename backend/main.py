@@ -6,6 +6,7 @@ from sqlalchemy import text
 from typing import List, Optional
 import json
 import uuid
+import os
 from datetime import datetime, timezone
 
 from database import SessionLocal, engine, Base
@@ -38,7 +39,7 @@ app = FastAPI(title="DEJ AP Lit Journal API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, restrict to your domain
+    allow_origins=[o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

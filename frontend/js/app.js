@@ -1,4 +1,4 @@
-const API_BASE = "http://localhost:8001"; // Change to your deployed backend URL
+const API_BASE = window.API_BASE || "http://localhost:8001"; // Change to your deployed backend URL
 
 const statusMsg = document.getElementById("statusMsg");
 
