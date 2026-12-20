@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" role="img" aria-label="Woven sunrise thread motif">
+  <circle cx="24" cy="24" r="16" fill="#fffdf9" stroke="#d3bfa4" stroke-width="1.8"/>
+  <circle cx="24" cy="26" r="7" fill="#d4a644" stroke="#241914" stroke-width="1.6"/>
+  <path d="M9 30c6-5 24-5 30 0" stroke="#7a1f32" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M12 34c5-4 19-4 24 0" stroke="#1f4e3d" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M24 11v4M15 15l3 3M33 15l-3 3" stroke="#b8892a" stroke-width="2" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" role="img" aria-label="Mirrorball literary emblem">
+  <path d="M24 4v7" stroke="#241914" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="24" cy="25" r="14" fill="#f3eadb" stroke="#241914" stroke-width="2"/>
+  <path d="M10 25h28M24 11v28" stroke="#c8b69c" stroke-width="1.2"/>
+  <path d="M13 18h22M13 32h22" stroke="#c8b69c" stroke-width="1.2"/>
+  <path d="M17 13c4 8 4 16 0 24M31 13c-4 8-4 16 0 24" stroke="#c8b69c" stroke-width="1.2"/>
+  <rect x="20" y="18" width="4" height="7" fill="#fffdf9" opacity="0.9"/>
+  <rect x="24" y="25" width="5" height="7" fill="#d4a644" opacity="0.45"/>
+  <path d="M9 14l1-2.5 1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1Z" fill="#d4a644"/>
+  <path d="M40 34l1-2.2 1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1Z" fill="#7a1f32"/>
+</svg>

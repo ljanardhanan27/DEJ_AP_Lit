@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" fill="none" role="img" aria-label="The Albatross reading companion">
+  <circle cx="40" cy="40" r="37" fill="#e6f0ef" stroke="#1f4e3d" stroke-width="2.5"/>
+  <!-- Crescent moon -->
+  <path d="M51 16a10 10 0 1 0 10 14 8 8 0 1 1-10-14Z" fill="#d4a644" stroke="#241914" stroke-width="1.5"/>
+  <!-- Stars -->
+  <circle cx="24" cy="22" r="1.6" fill="#241914"/>
+  <circle cx="32" cy="15" r="1.2" fill="#d4a644"/>
+  <!-- Sweeping albatross silhouette -->
+  <path d="M12 40c8-9 20-8 28 2 8-10 20-11 28-2-9-1-17 1-24 9l-4-2-4 2c-7-8-15-10-24-9Z" fill="#fffdf9" stroke="#241914" stroke-width="2.3" stroke-linejoin="round"/>
+  <!-- Wing tip ink -->
+  <path d="M12 40c4-3 8-4 12-4M68 40c-4-3-8-4-12-4" stroke="#1f4e3d" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- Parchment ocean waves -->
+  <path d="M14 57c5-3 10-3 15 0s10 3 15 0 10-3 15 0" stroke="#1f4e3d" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M22 64c5-2.5 10-2.5 15 0s10 2.5 15 0" stroke="#7a1f32" stroke-width="1.8" stroke-linecap="round" opacity="0.7"/>
+  <!-- Subtle burgundy scarf ribbon trailing -->
+  <path d="M40 48c-2 4-5 6-8 6" stroke="#7a1f32" stroke-width="2.4" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" role="img" aria-label="Stitched book spine and lightning spark motif">
+  <rect x="11" y="9" width="26" height="30" rx="4" fill="#4a3128" stroke="#241914" stroke-width="2"/>
+  <path d="M16 9v30" stroke="#241914" stroke-width="2"/>
+  <path d="M13 15h6M13 24h6M13 33h6" stroke="#faf5eb" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M29 12l-7 12h5l-2 11 9-14h-5l0-9Z" fill="#f3c64d" stroke="#241914" stroke-width="1.6" stroke-linejoin="round"/>
+</svg>

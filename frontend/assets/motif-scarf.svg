@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" role="img" aria-label="Burgundy scarf and autumn leaf motif">
+  <path d="M12 18c0-6 5-9 12-9s12 3 12 9c0 5-4 8-12 8s-12-3-12-8Z" fill="#7a1f32" stroke="#241914" stroke-width="2"/>
+  <path d="M18 25l-4 15 6-2 4 3 1-16" fill="#9a2b42" stroke="#241914" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M14 40v3M17 39v4M21 40v3M24 41v2" stroke="#7a1f32" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M35 28c4-1 7 2 7 6-4 1-7-2-7-6Z" fill="#d4a644" stroke="#241914" stroke-width="1.5"/>
+  <path d="M35 28l4 4" stroke="#241914" stroke-width="1.3" stroke-linecap="round"/>
+</svg>

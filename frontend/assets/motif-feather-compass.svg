@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" role="img" aria-label="Soaring feather and gold compass motif">
+  <circle cx="24" cy="24" r="16" fill="#fbf3df" stroke="#b8892a" stroke-width="1.8"/>
+  <path d="M24 8l2.5 7.5L24 18l-2.5-2.5L24 8Z" fill="#b8892a"/>
+  <path d="M12 36C18 22 26 14 38 11c-2 12-10 20-26 25Z" fill="#fffdf9" stroke="#241914" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M12 36l22-21" stroke="#7a1f32" stroke-width="1.8" stroke-linecap="round"/>
+</svg>

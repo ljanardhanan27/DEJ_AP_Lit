@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" fill="none" role="img" aria-label="Silko's Hummingbird reading companion inspired by Ceremony">
+  <circle cx="40" cy="40" r="37" fill="#fbf3df" stroke="#b8892a" stroke-width="2.5"/>
+  <!-- Woven sunrise arcs -->
+  <path d="M14 54c7-14 45-14 52 0" stroke="#c75b39" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M20 58c6-10 34-10 40 0" stroke="#d4a644" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M26 62c5-6 23-6 28 0" stroke="#1f4e3d" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Woven thread crosslines -->
+  <path d="M16 40c10-6 38-6 48 0" stroke="#7a1f32" stroke-width="1.4" stroke-dasharray="3 3"/>
+  <!-- Stylized geometric hummingbird -->
+  <path d="M40 31c7-11 16-14 23-11-3 8-8 14-18 17" fill="#1f4e3d" stroke="#241914" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M35 33c-5-8-12-13-18-11 2 7 6 13 13 16" fill="#2d7a5e" stroke="#241914" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M32 37c4-6 12-7 16-3 3 3 1 9-4 12l-9 4c-3-4-5-9-3-13Z" fill="#7a1f32" stroke="#241914" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hummingbird tail feathers -->
+  <path d="M35 49l-6 9M38 49l-3 10" stroke="#241914" stroke-width="2" stroke-linecap="round"/>
+  <!-- Beak and eye -->
+  <path d="M48 33l14-4" stroke="#241914" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="44" cy="34" r="1.6" fill="#fffdf9"/>
+  <!-- Blossom nectar dot -->
+  <circle cx="64" cy="28" r="3.5" fill="#d4a644" stroke="#241914" stroke-width="1.5"/>
+  <circle cx="64" cy="28" r="1.2" fill="#7a1f32"/>
+</svg>

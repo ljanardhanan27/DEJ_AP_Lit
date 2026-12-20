@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" fill="none" role="img" aria-label="Milkman's Wings reading companion inspired by Song of Solomon">
+  <circle cx="40" cy="40" r="37" fill="#f9eaee" stroke="#7a1f32" stroke-width="2.5"/>
+  <!-- Gold compass rose behind -->
+  <circle cx="40" cy="40" r="24" stroke="#d4a644" stroke-width="1.5" stroke-dasharray="3 3"/>
+  <path d="M40 11l3.5 9.5L40 24l-3.5-3.5L40 11Z" fill="#d4a644"/>
+  <path d="M40 69l3.5-9.5L40 56l-3.5 3.5L40 69Z" fill="#d4a644"/>
+  <path d="M11 40l9.5-3.5L24 40l-3.5 3.5L11 40Z" fill="#d4a644"/>
+  <path d="M69 40l-9.5-3.5L56 40l3.5 3.5L69 40Z" fill="#d4a644"/>
+  <!-- Soaring pair of paper/gold wings -->
+  <path d="M39 45C28 31 15 24 10 27c2 10 10 20 22 23 3 1 5 0 7-5Z" fill="#fffdf9" stroke="#241914" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M41 45c11-14 24-21 29-18-2 10-10 20-22 23-3 1-5 0-7-5Z" fill="#fffdf9" stroke="#241914" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Feather vane lines -->
+  <path d="M18 33c7 3 13 8 18 13M22 41c5 2 10 4 14 6" stroke="#b8892a" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M62 33c-7 3-13 8-18 13M58 41c-5 2-10 4-14 6" stroke="#b8892a" stroke-width="1.8" stroke-linecap="round"/>
+  <!-- Center quill shaft & burgundy wax heart -->
+  <circle cx="40" cy="45" r="5" fill="#7a1f32" stroke="#241914" stroke-width="2"/>
+  <circle cx="40" cy="45" r="1.8" fill="#fbf3df"/>
+  <path d="M40 31v9" stroke="#241914" stroke-width="2" stroke-linecap="round"/>
+</svg>

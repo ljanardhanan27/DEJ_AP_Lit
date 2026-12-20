@@ -1,147 +1,178 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Admin Dashboard — DEJ</title>
-<link rel="stylesheet" href="css/style.css">
-<link rel="stylesheet" href="css/admin.css">
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin Archive — DEJ Journal</title>
+  <link rel="icon" type="image/svg+xml" href="assets/logo-quill.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/admin.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js" defer></script>
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
   <div class="admin-container">
-    <header class="admin-header">
-      <div class="header-left">
-        <h1>DEJ Admin</h1>
-        <p id="adminWelcome">Welcome, admin</p>
+    <header class="app-header">
+      <div class="header-brand-row">
+        <img src="assets/logo-quill.svg" alt="DEJ logo" class="header-logo" width="44" height="44">
+        <div>
+          <h1>DEJ Admin Archive</h1>
+          <p class="header-subtitle" id="adminWelcome">Metadata-only system oversight</p>
+        </div>
       </div>
       <div class="header-right">
-        <button class="btn btn-secondary" id="logoutBtn">Log Out</button>
+        <div class="header-companion-chip" id="companionBadge"></div>
+        <button type="button" class="btn btn-secondary btn-auto" id="logoutBtn">Log Out</button>
       </div>
     </header>
 
-    <nav class="tabs">
-      <button class="tab active" data-tab="dashboard">System Dashboard</button>
-      <button class="tab" data-tab="teachers">Teachers</button>
-      <button class="tab" data-tab="students">Students</button>
-      <button class="tab" data-tab="submissions">All Submissions</button>
-      <button class="tab" data-tab="disputes">Disputes</button>
-      <button class="tab" data-tab="purge">Purge Data</button>
+    <div id="adminStatus" class="status hidden" role="status" aria-live="polite" style="margin-bottom:16px;"></div>
+
+    <nav class="tabs" role="tablist" aria-label="Admin sections">
+      <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="dashboard">System Overview</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="teachers">Teachers</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="students">Students</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="submissions">All Submissions</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="disputes">Disputes</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="purge">Purge Data</button>
     </nav>
 
-    <!-- System Dashboard Tab -->
-    <section id="tab-dashboard" class="tab-panel active">
-      <div class="card">
-        <h2>System Overview</h2>
-        <div class="stats-grid">
-          <div class="stat-card">
-            <div class="stat-value" id="statTotalTeachers">—</div>
-            <div class="stat-label">Teachers</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-value" id="statTotalStudents">—</div>
-            <div class="stat-label">Students</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-value" id="statTotalAssignments">—</div>
-            <div class="stat-label">Assignments</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-value" id="statTotalSubmissions">—</div>
-            <div class="stat-label">Submissions</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-value" id="statOpenDisputes">—</div>
-            <div class="stat-label">Open Disputes</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-value" id="statAvgConfidence">—</div>
-            <div class="stat-label">Avg AI Confidence</div>
+    <main id="main-content">
+      <!-- System Dashboard Tab -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="card">
+          <h2>System Overview</h2>
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-value" id="statTotalTeachers">—</div>
+              <div class="stat-label">Teachers</div>
+            </div>
+            <div class="stat-card accent-forest">
+              <div class="stat-value" id="statTotalStudents">—</div>
+              <div class="stat-label">Students</div>
+            </div>
+            <div class="stat-card accent-gold">
+              <div class="stat-value" id="statTotalAssignments">—</div>
+              <div class="stat-label">Assignments</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="statTotalSubmissions">—</div>
+              <div class="stat-label">Submissions</div>
+            </div>
+            <div class="stat-card accent-gold">
+              <div class="stat-value" id="statOpenDisputes">—</div>
+              <div class="stat-label">Open Disputes</div>
+            </div>
+            <div class="stat-card accent-forest">
+              <div class="stat-value" id="statAvgConfidence">—</div>
+              <div class="stat-label">Avg AI Confidence</div>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="card">
-        <h2>AI Provider Status</h2>
-        <div id="aiProviderStatus">Loading...</div>
-      </div>
+        <div class="admin-overview-grid">
+          <div class="card">
+            <div class="card-header-row">
+              <img src="assets/motif-stitched-bolt.svg" alt="" class="card-motif-icon" width="38" height="38">
+              <div>
+                <h2>AI Provider Status</h2>
+                <p class="small">Boolean availability only — keys never leave the server.</p>
+              </div>
+            </div>
+            <div id="aiProviderStatus" class="ai-status-grid"><div class="empty-state">Loading...</div></div>
+          </div>
 
-      <div class="card">
-        <h2>Submissions by Status</h2>
-        <div class="chart-container">
-          <canvas id="statusChart"></canvas>
+          <div class="card">
+            <h2>Submissions by Status</h2>
+            <div class="chart-container">
+              <canvas id="statusChart" aria-label="Doughnut chart of submissions by status" role="img"></canvas>
+            </div>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- Teachers Tab -->
-    <section id="tab-teachers" class="tab-panel">
-      <div class="card">
-        <h2>Add Teacher</h2>
-        <form id="addTeacherForm">
-          <div class="form-group">
-            <label>Username</label>
-            <input type="text" id="newTeacherUsername" maxlength="50" required placeholder="e.g. ms_smith">
-          </div>
-          <div class="form-group">
-            <label>Password (min 6 characters)</label>
-            <input type="password" id="newTeacherPassword" minlength="6" required placeholder="Set initial password">
-          </div>
-          <div class="form-group">
-            <label>Email (optional)</label>
-            <input type="email" id="newTeacherEmail" maxlength="100" placeholder="teacher@school.edu">
-          </div>
-          <button type="submit" class="btn btn-primary">Create Teacher</button>
-        </form>
-        <div id="addTeacherStatus" class="status hidden" style="margin-top:10px;"></div>
-      </div>
-
-      <div class="card">
-        <h2>All Teachers</h2>
-        <div id="teachersList">Loading teachers...</div>
-      </div>
-    </section>
-
-    <!-- Students Tab -->
-    <section id="tab-students" class="tab-panel">
-      <div class="card">
-        <h2>All Students</h2>
-        <div id="studentsList">Loading students...</div>
-      </div>
-    </section>
-
-    <!-- All Submissions Tab -->
-    <section id="tab-submissions" class="tab-panel">
-      <div class="card">
-        <h2>All Submissions (Metadata Only)</h2>
-        <p class="small">Admin sees metadata only — no decrypted student writing, voice, or quote content.</p>
-        <div id="submissionsList">Loading submissions...</div>
-      </div>
-    </section>
-
-    <!-- Disputes Tab -->
-    <section id="tab-disputes" class="tab-panel">
-      <div class="card">
-        <h2>All Disputes</h2>
-        <div id="disputesList">Loading disputes...</div>
-      </div>
-    </section>
-
-    <!-- Purge Tab -->
-    <section id="tab-purge" class="tab-panel">
-      <div class="card danger-zone">
-        <h3>Global Unit Data Purge</h3>
-        <p>Permanently delete all student data for a unit across ALL teachers. This cannot be undone.</p>
-        <div class="form-group">
-          <label>Unit ID</label>
-          <input type="text" id="purgeUnitId" placeholder="e.g. a1b2c3d4">
+      <!-- Teachers Tab -->
+      <section id="tab-teachers" class="tab-panel">
+        <div class="card">
+          <h2>Add Teacher</h2>
+          <form id="addTeacherForm">
+            <div class="form-row">
+              <div class="form-group">
+                <label for="newTeacherUsername">Username</label>
+                <input type="text" id="newTeacherUsername" maxlength="50" required placeholder="e.g. ms_smith">
+              </div>
+              <div class="form-group">
+                <label for="newTeacherEmail">Email (optional)</label>
+                <input type="email" id="newTeacherEmail" maxlength="100" placeholder="teacher@school.edu">
+              </div>
+            </div>
+            <div class="form-group" style="max-width:420px;">
+              <label for="newTeacherPassword">Initial Password (min 6 characters)</label>
+              <input type="password" id="newTeacherPassword" minlength="6" autocomplete="new-password" required placeholder="Set initial password">
+            </div>
+            <button type="submit" class="btn btn-primary btn-auto" id="addTeacherBtn">Create Teacher</button>
+          </form>
+          <div id="addTeacherStatus" class="status hidden" role="status" aria-live="polite"></div>
         </div>
-        <button type="button" class="btn btn-secondary" id="purgeBtn">Purge Unit Data</button>
-        <div id="purgeResult" class="status hidden"></div>
-      </div>
-    </section>
+
+        <div class="card">
+          <h2>All Teachers</h2>
+          <div id="teachersList"><div class="empty-state">Loading teachers...</div></div>
+        </div>
+      </section>
+
+      <!-- Students Tab -->
+      <section id="tab-students" class="tab-panel">
+        <div class="card">
+          <h2>All Students</h2>
+          <p class="small">Anonymous IDs only — no student names are ever stored.</p>
+          <div id="studentsList"><div class="empty-state">Loading students...</div></div>
+        </div>
+      </section>
+
+      <!-- All Submissions Tab -->
+      <section id="tab-submissions" class="tab-panel">
+        <div class="card">
+          <h2>All Submissions (Metadata Only)</h2>
+          <p class="small">Admin sees metadata only — no decrypted student writing, voice, or quote content.</p>
+          <div id="submissionsList"><div class="empty-state">Loading submissions...</div></div>
+        </div>
+      </section>
+
+      <!-- Disputes Tab -->
+      <section id="tab-disputes" class="tab-panel">
+        <div class="card">
+          <h2>All Disputes</h2>
+          <div id="disputesList"><div class="empty-state">Loading disputes...</div></div>
+        </div>
+      </section>
+
+      <!-- Purge Tab -->
+      <section id="tab-purge" class="tab-panel">
+        <div class="danger-zone">
+          <h2>Global Unit Data Purge</h2>
+          <p class="small">Permanently delete all student data for a unit across ALL teachers. This cannot be undone.</p>
+          <div class="form-group" style="max-width:360px;">
+            <label for="purgeUnitId">Unit ID</label>
+            <input type="text" id="purgeUnitId" maxlength="50" placeholder="e.g. a1b2c3d4">
+          </div>
+          <button type="button" class="btn btn-danger btn-auto" id="purgeBtn">Purge Unit Data</button>
+          <div id="purgeResult" class="status hidden" role="status" aria-live="polite"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p class="literary-quip" id="literaryQuip">The Tortured AP Lit Department • Archive Division</p>
+      <p>Metadata-only administration — zero decrypted student prose leaves the teacher/student boundary.</p>
+    </footer>
   </div>
 
-  <script src="js/admin.js"></script>
+  <script src="js/literary.js" defer></script>
+  <script src="js/admin.js" defer></script>
 </body>
 </html>

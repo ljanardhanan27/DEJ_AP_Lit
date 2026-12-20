@@ -1,626 +1,767 @@
-const API_BASE = window.API_BASE || (["localhost", "127.0.0.1"].includes(window.location.hostname) ? "http://localhost:8001" : "https://dej-ap-lit-backend.onrender.com");
+/* Teacher Desk logic — strictly XSS-safe DOM builders, 401 redirect, button busy states, file validation. */
+(function () {
+  "use strict";
 
-const token = localStorage.getItem("token");
-if (!token) {
-  window.location.href = "index.html";
-}
+  const {
+    API_BASE,
+    el,
+    setButtonBusy,
+    extractErrorMessage,
+    safeJson,
+    showBanner,
+    hideBanner,
+    toast,
+    renderCompanionBadge,
+    renderLiteraryQuip,
+    clearAuth,
+    formatDate,
+    isValidFilenameExt,
+    statusLabel,
+  } = window.DEJ;
 
-// --- Auth helpers ---
+  const token = localStorage.getItem("token");
+  const userType = localStorage.getItem("userType");
+  if (!token || (userType && userType === "student")) {
+    clearAuth(true);
+    window.location.href = "index.html";
+    return;
+  }
 
-function authHeaders() {
-  return { Authorization: `Bearer ${token}` };
-}
+  const storedName = localStorage.getItem("username");
+  if (storedName) {
+    document.getElementById("teacherWelcome").textContent = `Welcome back, ${storedName} — Dear Reader, let's build close readers.`;
+  }
+  renderCompanionBadge(document.getElementById("companionBadge"), "Teacher");
+  renderLiteraryQuip(document.getElementById("literaryQuip"), 1);
 
-document.getElementById("logoutBtn").addEventListener("click", () => {
-  localStorage.removeItem("token");
-  window.location.href = "index.html";
-});
-
-// --- Tab switching ---
-
-document.querySelectorAll(".tab").forEach((tab) => {
-  tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-    tab.classList.add("active");
-    document.getElementById(`tab-${tab.dataset.tab}`).classList.add("active");
+  document.getElementById("logoutBtn").addEventListener("click", () => {
+    clearAuth(true);
+    window.location.href = "index.html";
   });
-});
 
-// --- Load classes ---
+  function authHeaders() {
+    return { Authorization: `Bearer ${token}` };
+  }
 
-async function loadClasses() {
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/classes`, { headers: authHeaders() });
-    const classes = await res.json();
+  function handleUnauthorized(res) {
+    if (res && res.status === 401) {
+      clearAuth(true);
+      window.location.href = "index.html";
+      return true;
+    }
+    return false;
+  }
+
+  async function apiFetch(path, options) {
+    const opts = Object.assign({}, options);
+    opts.headers = Object.assign({}, authHeaders(), opts.headers || {});
+    const res = await fetch(`${API_BASE}${path}`, opts);
+    if (handleUnauthorized(res)) {
+      throw new Error("Session expired. Redirecting to login...");
+    }
+    const data = await safeJson(res);
+    if (!res.ok) {
+      throw new Error(extractErrorMessage(data, `Request failed (${res.status})`));
+    }
+    return data;
+  }
+
+  // --- Tabs ---
+  document.querySelectorAll(".tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach((t) => {
+        const active = t === tab;
+        t.classList.toggle("active", active);
+        t.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+      const panel = document.getElementById(`tab-${tab.dataset.tab}`);
+      if (panel) panel.classList.add("active");
+    });
+  });
+
+  // --- Load classes ---
+  async function loadClasses() {
     const container = document.getElementById("classesList");
-    container.innerHTML = "";
+    try {
+      const classes = await apiFetch("/api/teacher/classes");
+      const list = Array.isArray(classes) ? classes : [];
+      document.getElementById("countClasses").textContent = String(list.length);
+      container.innerHTML = "";
 
-    if (classes.length === 0) {
-      container.innerHTML = '<div class="empty-state">No classes yet. Use Create Class above to get started.</div>';
-      document.getElementById("assignClass").innerHTML = "";
-      document.getElementById("importClass").innerHTML = "";
-      return;
-    }
+      const assignSelect = document.getElementById("assignClass");
+      const importSelect = document.getElementById("importClass");
 
-    classes.forEach((cls) => {
-      const el = document.createElement("div");
-      el.className = "list-item";
+      if (list.length === 0) {
+        container.appendChild(el("div", { class: "empty-state", text: "No classes yet. Use Create Class above to open your first reading room." }));
+        assignSelect.innerHTML = "";
+        importSelect.innerHTML = "";
+        assignSelect.appendChild(el("option", { value: "", text: "Create a class first..." }));
+        importSelect.appendChild(el("option", { value: "", text: "Create a class first..." }));
+        return;
+      }
 
-      const content = document.createElement("div");
-      content.className = "list-item-content";
-      const h3 = document.createElement("h3");
-      h3.textContent = cls.name;
-      const p = document.createElement("p");
-      p.innerHTML = `Class Code: <code></code> • Students: ${cls.student_count ?? 0}`;
-      p.querySelector("code").textContent = cls.class_code;
-      content.appendChild(h3);
-      content.appendChild(p);
-
-      const meta = document.createElement("div");
-      meta.className = "list-item-meta";
-      const badge = document.createElement("span");
-      badge.className = "stat-badge";
-      badge.textContent = `ID: ${cls.id}`;
-      const viewBtn = document.createElement("button");
-      viewBtn.className = "btn-small secondary";
-      viewBtn.style.marginTop = "6px";
-      viewBtn.textContent = "View Roster IDs";
-      viewBtn.addEventListener("click", () => viewClassStudents(cls.id, cls.name, cls.class_code));
-      meta.appendChild(badge);
-      meta.appendChild(document.createElement("br"));
-      meta.appendChild(viewBtn);
-
-      el.appendChild(content);
-      el.appendChild(meta);
-      container.appendChild(el);
-    });
-
-    // Populate class selects
-    const assignSelect = document.getElementById("assignClass");
-    const importSelect = document.getElementById("importClass");
-    const fillSelect = (sel) => {
-      sel.innerHTML = "";
-      classes.forEach((c) => {
-        const opt = document.createElement("option");
-        opt.value = c.id;
-        opt.textContent = `${c.name} (${c.class_code})`;
-        sel.appendChild(opt);
-      });
-    };
-    fillSelect(assignSelect);
-    fillSelect(importSelect);
-  } catch (err) {
-    console.error(err);
-  }
-}
-
-// --- Create class ---
-document.getElementById("createClassForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const statusEl = document.getElementById("createClassStatus");
-  const name = document.getElementById("className").value.trim();
-  if (!name) return;
-
-  const formData = new FormData();
-  formData.append("name", name);
-
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/classes`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: formData,
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Failed to create class");
-
-    statusEl.textContent = `Created "${data.name}" — Class Code: ${data.class_code}`;
-    statusEl.className = "status success";
-    statusEl.classList.remove("hidden");
-    document.getElementById("createClassForm").reset();
-    loadClasses();
-  } catch (err) {
-    statusEl.textContent = err.message;
-    statusEl.className = "status error";
-    statusEl.classList.remove("hidden");
-  }
-});
-
-// --- View roster anonymous IDs ---
-async function viewClassStudents(classId, className, classCode) {
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/classes/${classId}/students`, {
-      headers: authHeaders(),
-    });
-    const students = await res.json();
-    if (!res.ok) throw new Error(students.detail || "Failed to load students");
-
-    const container = document.getElementById("classesList");
-    container.innerHTML = "";
-
-    const header = document.createElement("h3");
-    header.textContent = `${className} (${classCode}) — ${students.length} student(s)`;
-    container.appendChild(header);
-
-    if (students.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      empty.textContent = "No students in this class yet.";
-      container.appendChild(empty);
-    } else {
-      const list = document.createElement("ul");
-      list.style.margin = "10px 0";
-      list.style.paddingLeft = "20px";
-      students.forEach((s) => {
-        const li = document.createElement("li");
-        const code = document.createElement("code");
-        code.textContent = s.anonymous_id;
-        li.appendChild(code);
-        list.appendChild(li);
-      });
-      container.appendChild(list);
-    }
-
-    const backBtn = document.createElement("button");
-    backBtn.className = "btn btn-secondary";
-    backBtn.textContent = "Back to Classes";
-    backBtn.addEventListener("click", loadClasses);
-    container.appendChild(backBtn);
-  } catch (err) {
-    alert(err.message);
-  }
-}
-
-// --- Mass import students (.csv / .xlsx) ---
-document.getElementById("importStudentsForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const classId = document.getElementById("importClass").value;
-  const mode = document.getElementById("importMode").value;
-  const fileInput = document.getElementById("studentsFile");
-  const resultEl = document.getElementById("importResult");
-  const file = fileInput.files[0];
-
-  if (!classId) {
-    alert("Create and select a class first.");
-    return;
-  }
-  if (!file) {
-    alert("Choose a .csv or .xlsx file.");
-    return;
-  }
-
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("mode", mode);
-
-  resultEl.className = "";
-  resultEl.textContent = "Importing students...";
-
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/classes/${classId}/import-students`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: formData,
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Import failed");
-
-    resultEl.innerHTML = "";
-
-    const summary = document.createElement("p");
-    summary.className = "status success";
-    summary.textContent = `Imported ${data.created_count} student(s) into "${data.class_name}" (skipped: ${data.skipped_count}).`;
-    resultEl.appendChild(summary);
-
-    if (data.mode === "auto") {
-      const reminder = document.createElement("p");
-      reminder.className = "small";
-      reminder.style.marginTop = "8px";
-      reminder.textContent = "Save this CSV now — student names are NOT stored in the database.";
-      resultEl.appendChild(reminder);
-    }
-
-    if (data.created_count > 0 && data.csv) {
-      const dlBtn = document.createElement("button");
-      dlBtn.type = "button";
-      dlBtn.className = "btn btn-secondary";
-      dlBtn.style.margin = "8px 0";
-      dlBtn.textContent = "Download Roster CSV";
-      dlBtn.addEventListener("click", () => {
-        const blob = new Blob([data.csv], { type: "text/csv;charset=utf-8;" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `class_${data.class_code}_roster.csv`;
-        a.click();
-        URL.revokeObjectURL(url);
-      });
-      resultEl.appendChild(dlBtn);
-
-      const table = document.createElement("table");
-      table.style.width = "100%";
-      table.style.borderCollapse = "collapse";
-      table.style.marginTop = "8px";
-      const thead = document.createElement("thead");
-      const hRow = document.createElement("tr");
-      ["Label", "Anonymous ID", "Class Code"].forEach((col) => {
-        const th = document.createElement("th");
-        th.textContent = col;
-        th.style.textAlign = "left";
-        th.style.borderBottom = "1px solid #d1d5db";
-        th.style.padding = "6px 4px";
-        hRow.appendChild(th);
-      });
-      thead.appendChild(hRow);
-      table.appendChild(thead);
-
-      const tbody = document.createElement("tbody");
-      (data.students || []).forEach((s) => {
-        const tr = document.createElement("tr");
-        [s.label, s.anonymous_id, data.class_code].forEach((val, idx) => {
-          const td = document.createElement("td");
-          td.style.padding = "4px";
-          td.style.borderBottom = "1px solid #f3f4f6";
-          if (idx >= 1) {
-            const code = document.createElement("code");
-            code.textContent = val;
-            td.appendChild(code);
-          } else {
-            td.textContent = val;
-          }
-          tr.appendChild(td);
+      list.forEach((cls) => {
+        const copyBtn = el("button", {
+          type: "button",
+          class: "btn-small secondary copy-code-btn",
+          text: "Copy Code",
+          onClick: async () => {
+            try {
+              await navigator.clipboard.writeText(String(cls.class_code || ""));
+              toast(`Copied class code ${cls.class_code}`, "success");
+            } catch (_) {
+              toast(`Class code: ${cls.class_code}`, "info");
+            }
+          },
         });
-        tbody.appendChild(tr);
+
+        const viewBtn = el("button", {
+          type: "button",
+          class: "btn-small secondary",
+          text: "View Roster IDs",
+          onClick: () => viewClassStudents(cls.id, cls.name, cls.class_code),
+        });
+
+        const item = el("div", { class: "list-item" }, [
+          el("div", { class: "list-item-content" }, [
+            el("h3", { text: cls.name }),
+            el("p", {}, [
+              "Class Code: ",
+              el("code", { text: cls.class_code }),
+              copyBtn,
+            ]),
+            el("p", { text: `Students enrolled: ${cls.student_count ?? 0}` }),
+          ]),
+          el("div", { class: "list-item-meta" }, [
+            el("span", { class: "stat-badge pending", text: `ID: ${cls.id}` }),
+            viewBtn,
+          ]),
+        ]);
+        container.appendChild(item);
       });
-      table.appendChild(tbody);
-      resultEl.appendChild(table);
+
+      const fillSelect = (sel) => {
+        sel.innerHTML = "";
+        list.forEach((c) => {
+          sel.appendChild(el("option", { value: c.id, text: `${c.name} (${c.class_code})` }));
+        });
+      };
+      fillSelect(assignSelect);
+      fillSelect(importSelect);
+    } catch (err) {
+      container.innerHTML = "";
+      container.appendChild(el("div", { class: "status error", text: err.message || "Failed to load classes." }));
+    }
+  }
+
+  // --- Create class ---
+  document.getElementById("createClassForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const statusEl = document.getElementById("createClassStatus");
+    const name = document.getElementById("className").value.trim();
+    if (!name) {
+      showBanner(statusEl, "Please enter a class name.", "error");
+      return;
     }
 
-    if ((data.skipped || []).length > 0) {
-      const skipNote = document.createElement("p");
-      skipNote.className = "small";
-      skipNote.style.marginTop = "8px";
-      skipNote.textContent = "Skipped: " + data.skipped.map((x) => `${x.label} (${x.reason})`).join(", ");
-      resultEl.appendChild(skipNote);
-    }
+    const btn = document.getElementById("createClassBtn");
+    setButtonBusy(btn, true, "Creating...");
 
-    fileInput.value = "";
-    loadClasses();
-  } catch (err) {
+    try {
+      const formData = new FormData();
+      formData.append("name", name);
+      const data = await apiFetch("/api/teacher/classes", { method: "POST", body: formData });
+      showBanner(statusEl, `Created "${data.name}" — Class Code: ${data.class_code}`, "success");
+      document.getElementById("createClassForm").reset();
+      await loadClasses();
+    } catch (err) {
+      showBanner(statusEl, err.message, "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- View roster anonymous IDs ---
+  async function viewClassStudents(classId, className, classCode) {
+    const container = document.getElementById("classesList");
+    try {
+      const students = await apiFetch(`/api/teacher/classes/${encodeURIComponent(classId)}/students`);
+      const list = Array.isArray(students) ? students : [];
+      container.innerHTML = "";
+
+      container.appendChild(
+        el("h3", { text: `${className} (${classCode}) — ${list.length} student(s)` })
+      );
+
+      if (list.length === 0) {
+        container.appendChild(el("div", { class: "empty-state", style: "margin:12px 0;", text: "No students in this class yet." }));
+      } else {
+        const grid = el("div", { class: "roster-grid" });
+        list.forEach((s) => {
+          grid.appendChild(el("span", { class: "roster-chip", text: s.anonymous_id }));
+        });
+        container.appendChild(grid);
+      }
+
+      container.appendChild(
+        el("button", {
+          type: "button",
+          class: "btn btn-secondary btn-auto",
+          text: "Back to Classes",
+          onClick: loadClasses,
+        })
+      );
+    } catch (err) {
+      toast(err.message || "Could not load roster.", "error");
+    }
+  }
+
+  // --- Mass import students (.csv / .xlsx) ---
+  document.getElementById("importStudentsForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const classId = document.getElementById("importClass").value;
+    const mode = document.getElementById("importMode").value;
+    const fileInput = document.getElementById("studentsFile");
+    const resultEl = document.getElementById("importResult");
+    const file = fileInput.files[0];
+
+    resultEl.classList.remove("hidden");
     resultEl.innerHTML = "";
-    const errP = document.createElement("p");
-    errP.className = "status error";
-    errP.textContent = err.message;
-    resultEl.appendChild(errP);
-  }
-});
 
-// --- Load texts ---
-
-async function loadTexts() {
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/texts`, { headers: authHeaders() });
-    const texts = await res.json();
-    const container = document.getElementById("textsList");
-    container.innerHTML = "";
-
-    if (texts.length === 0) {
-      container.innerHTML = '<div class="empty-state">No texts uploaded yet.</div>';
+    if (!classId) {
+      resultEl.appendChild(el("p", { class: "status error", text: "Create and select a class first." }));
+      return;
+    }
+    if (!file) {
+      resultEl.appendChild(el("p", { class: "status error", text: "Choose a .csv or .xlsx file." }));
+      return;
+    }
+    if (!isValidFilenameExt(file, [".csv", ".xlsx"])) {
+      resultEl.appendChild(el("p", { class: "status error", text: "Only .csv and .xlsx roster files are allowed." }));
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      resultEl.appendChild(el("p", { class: "status error", text: "Roster file must be 2 MB or smaller." }));
       return;
     }
 
-    texts.forEach((t) => {
-      const el = document.createElement("div");
-      el.className = "list-item";
-      el.innerHTML = `
-        <div class="list-item-content">
-          <h3>${t.title}</h3>
-          <p>${t.author || "Unknown author"} • ID: ${t.id}</p>
-        </div>
-        <div class="list-item-meta"></div>
-      `;
-      container.appendChild(el);
-    });
+    const btn = document.getElementById("importStudentsBtn");
+    setButtonBusy(btn, true, "Importing...");
 
-    // Populate text select
-    const select = document.getElementById("assignText");
-    select.innerHTML = texts.map(t => `<option value="${t.id}">${t.title}</option>`).join("");
-  } catch (err) {
-    console.error(err);
-  }
-}
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("mode", mode);
 
-// --- Upload text ---
-document.getElementById("uploadTextForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const title = document.getElementById("textTitle").value;
-  const author = document.getElementById("textAuthor").value;
-  const file = document.getElementById("textFile").files[0];
-  const content = document.getElementById("textContent").value;
-
-  const formData = new FormData();
-  formData.append("title", title);
-  if (author) formData.append("author", author);
-  if (file) formData.append("file", file);
-  if (content) formData.append("content", content);
-
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/texts`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: formData,
-    });
-    if (!res.ok) throw new Error("Upload failed");
-    document.getElementById("uploadTextForm").reset();
-    loadTexts();
-  } catch (err) {
-    alert(err.message);
-  }
-});
-
-// --- Load assignments ---
-
-async function loadAssignments() {
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/assignments`, { headers: authHeaders() });
-    const assignments = await res.json();
-    const container = document.getElementById("assignmentsList");
-    container.innerHTML = "";
-
-    if (assignments.length === 0) {
-      container.innerHTML = '<div class="empty-state">No assignments yet.</div>';
-      return;
-    }
-
-    assignments.forEach((a) => {
-      const el = document.createElement("div");
-      el.className = "list-item";
-      const pct = a.total_students > 0 ? Math.round((a.completed_count / a.total_students) * 100) : 0;
-      el.innerHTML = `
-        <div class="list-item-content">
-          <h3>${a.title}</h3>
-          <p>${a.class_name} • ${a.text_title}</p>
-          <p>Unit: <code>${a.unit_id}</code> • ${a.completed_count}/${a.total_students} completed</p>
-        </div>
-        <div class="list-item-meta">
-          <span class="stat-badge ${a.completed_count > 0 ? 'completed' : 'pending'}">${pct}% done</span>
-          <br>
-          <button class="btn-small primary" onclick="viewSubmissions(${a.id})">View Submissions</button>
-          <button class="btn-small secondary" onclick="exportCSV(${a.id})">Export CSV</button>
-        </div>
-      `;
-      container.appendChild(el);
-    });
-
-    // Populate recent assignments on dashboard
-    const recent = document.getElementById("recentAssignments");
-    recent.innerHTML = "";
-    assignments.slice(0, 5).forEach((a) => {
-      const el = document.createElement("div");
-      el.className = "list-item";
-      el.innerHTML = `
-        <div class="list-item-content">
-          <h3>${a.title}</h3>
-          <p>${a.class_name} • ${a.text_title}</p>
-        </div>
-        <div class="list-item-meta">${a.completed_count}/${a.total_students}</div>
-      `;
-      recent.appendChild(el);
-    });
-  } catch (err) {
-    console.error(err);
-  }
-}
-
-// --- Create assignment ---
-document.getElementById("createAssignmentForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const title = document.getElementById("assignTitle").value;
-  const class_id = parseInt(document.getElementById("assignClass").value);
-  const text_id = parseInt(document.getElementById("assignText").value);
-  const unit_id = document.getElementById("assignUnitId").value.trim();
-  const socratic = document.getElementById("socraticQuestions").value || "[]";
-  const reading = document.getElementById("readingCheckQuestions").value || "[]";
-
-  const formData = new FormData();
-  formData.append("title", title);
-  formData.append("text_id", text_id);
-  formData.append("class_id", class_id);
-  if (unit_id) {
-    formData.append("unit_id", unit_id);
-  }
-  formData.append("socratic_questions", socratic);
-  formData.append("reading_check_questions", reading);
-
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/assignments`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: formData,
-    });
-    if (!res.ok) throw new Error("Failed to create assignment");
-    document.getElementById("createAssignmentForm").reset();
-    loadAssignments();
-  } catch (err) {
-    alert(err.message);
-  }
-});
-
-// --- Generate questions ("Do a call") ---
-document.getElementById("generateQuestionsBtn").addEventListener("click", async () => {
-  const text_id = parseInt(document.getElementById("assignText").value);
-  if (!text_id) {
-    alert("Please select a text first");
-    return;
-  }
-
-  const btn = document.getElementById("generateQuestionsBtn");
-  const originalText = btn.textContent;
-  btn.textContent = "Calling AI...";
-  btn.disabled = true;
-
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/texts/${text_id}/generate-questions`, {
-      method: "POST",
-      headers: authHeaders(),
-    });
-    if (!res.ok) throw new Error("AI generation failed");
-    const data = await res.json();
-
-    document.getElementById("socraticQuestions").value = JSON.stringify(data.socratic_questions || [], null, 2);
-    document.getElementById("readingCheckQuestions").value = JSON.stringify(data.reading_check_questions || [], null, 2);
-  } catch (err) {
-    alert(err.message);
-  } finally {
-    btn.textContent = originalText;
-    btn.disabled = false;
-  }
-});
-
-// --- View submissions ---
-window.viewSubmissions = async (assignmentId) => {
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/assignments/${assignmentId}/submissions`, {
-      headers: authHeaders(),
-    });
-    const submissions = await res.json();
-
-    let html = "<h3>Submissions</h3>";
-    if (submissions.length === 0) {
-      html += '<div class="empty-state">No submissions yet.</div>';
-    } else {
-      submissions.forEach((s) => {
-        html += `
-          <div class="list-item">
-            <div class="list-item-content">
-              <h3>${s.student_anonymous_id}</h3>
-              <p>Status: <strong>${s.status}</strong></p>
-              <p>AI Confidence: <strong>${s.ai_confidence_score || "—"}</strong>/10</p>
-              <p>Final Grade: <strong>${s.final_grade || "—"}</strong>/10</p>
-              ${s.dispute_message ? `<p style="color:#991b1b;">Dispute: ${s.dispute_message}</p>` : ""}
-            </div>
-            <div class="list-item-meta">${s.created_at ? s.created_at.slice(0,10) : ""}</div>
-          </div>
-        `;
+      const data = await apiFetch(`/api/teacher/classes/${encodeURIComponent(classId)}/import-students`, {
+        method: "POST",
+        body: formData,
       });
+
+      resultEl.appendChild(
+        el("p", {
+          class: "status success",
+          text: `Imported ${data.created_count} student(s) into "${data.class_name}" (skipped: ${data.skipped_count}).`,
+        })
+      );
+
+      if (data.mode === "auto") {
+        resultEl.appendChild(
+          el("p", {
+            class: "small",
+            style: "margin-top:8px;",
+            text: "Download this CSV now — student names are NEVER stored in the database.",
+          })
+        );
+      }
+
+      if (data.created_count > 0 && data.csv) {
+        const dlBtn = el("button", {
+          type: "button",
+          class: "btn btn-secondary btn-auto",
+          style: "margin:8px 0;",
+          text: "Download Roster CSV",
+          onClick: () => {
+            const blob = new Blob([data.csv], { type: "text/csv;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `class_${String(data.class_code || "roster").replace(/[^A-Za-z0-9_-]/g, "")}_roster.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+          },
+        });
+        resultEl.appendChild(dlBtn);
+
+        const tbody = el("tbody");
+        (Array.isArray(data.students) ? data.students : []).forEach((s) => {
+          tbody.appendChild(
+            el("tr", {}, [
+              el("td", { text: s.label }),
+              el("td", {}, [el("code", { text: s.anonymous_id })]),
+              el("td", {}, [el("code", { text: data.class_code })]),
+            ])
+          );
+        });
+
+        resultEl.appendChild(
+          el("div", { class: "table-wrap" }, [
+            el("table", { class: "dej-table" }, [
+              el("thead", {}, [
+                el("tr", {}, [
+                  el("th", { text: "Label" }),
+                  el("th", { text: "Anonymous ID" }),
+                  el("th", { text: "Class Code" }),
+                ]),
+              ]),
+              tbody,
+            ]),
+          ])
+        );
+      }
+
+      if (Array.isArray(data.skipped) && data.skipped.length > 0) {
+        const details = data.skipped.map((x) => `${x.label} (${x.reason})`).join(", ");
+        resultEl.appendChild(
+          el("p", { class: "small", style: "margin-top:8px;", text: `Skipped: ${details}` })
+        );
+      }
+
+      fileInput.value = "";
+      await loadClasses();
+    } catch (err) {
+      resultEl.appendChild(el("p", { class: "status error", text: err.message || "Import failed." }));
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- Load texts ---
+  async function loadTexts() {
+    const container = document.getElementById("textsList");
+    const select = document.getElementById("assignText");
+    try {
+      const texts = await apiFetch("/api/teacher/texts");
+      const list = Array.isArray(texts) ? texts : [];
+      document.getElementById("countTexts").textContent = String(list.length);
+      container.innerHTML = "";
+      select.innerHTML = "";
+
+      if (list.length === 0) {
+        container.appendChild(el("div", { class: "empty-state", text: "No texts uploaded yet. Add a passage above!" }));
+        select.appendChild(el("option", { value: "", text: "Upload a text first..." }));
+        return;
+      }
+
+      list.forEach((t) => {
+        container.appendChild(
+          el("div", { class: "list-item" }, [
+            el("div", { class: "list-item-content" }, [
+              el("h3", { text: t.title }),
+              el("p", { text: `${t.author || "Unknown author"} • Text ID: ${t.id}` }),
+            ]),
+            el("div", { class: "list-item-meta" }, [
+              el("span", { class: "stat-badge pending", text: "Encrypted" }),
+            ]),
+          ])
+        );
+        select.appendChild(el("option", { value: t.id, text: t.title }));
+      });
+    } catch (err) {
+      container.innerHTML = "";
+      container.appendChild(el("div", { class: "status error", text: err.message || "Failed to load texts." }));
+    }
+  }
+
+  // --- Upload text ---
+  document.getElementById("uploadTextForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const statusEl = document.getElementById("uploadTextStatus");
+    hideBanner(statusEl);
+
+    const title = document.getElementById("textTitle").value.trim();
+    const author = document.getElementById("textAuthor").value.trim();
+    const file = document.getElementById("textFile").files[0];
+    const content = document.getElementById("textContent").value.trim();
+
+    if (!title) {
+      showBanner(statusEl, "Please enter a title for the passage.", "error");
+      return;
+    }
+    if (!file && !content) {
+      showBanner(statusEl, "Please upload a .txt/.md file or paste passage content.", "error");
+      return;
+    }
+    if (file) {
+      if (!isValidFilenameExt(file, [".txt", ".md"])) {
+        showBanner(statusEl, "Only .txt and .md text files are supported.", "error");
+        return;
+      }
+      if (file.size > 500 * 1024) {
+        showBanner(statusEl, "Text file must be 500 KB or smaller.", "error");
+        return;
+      }
     }
 
-    // Show in a modal-like way — replace assignments list temporarily
+    const btn = document.getElementById("uploadTextBtn");
+    setButtonBusy(btn, true, "Uploading...");
+
+    try {
+      const formData = new FormData();
+      formData.append("title", title);
+      if (author) formData.append("author", author);
+      if (file) formData.append("file", file);
+      if (content) formData.append("content", content);
+
+      const data = await apiFetch("/api/teacher/texts", { method: "POST", body: formData });
+      showBanner(statusEl, `Uploaded "${data.title}" (ID: ${data.id}).`, "success");
+      document.getElementById("uploadTextForm").reset();
+      await loadTexts();
+    } catch (err) {
+      showBanner(statusEl, err.message || "Upload failed.", "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- Load assignments ---
+  async function loadAssignments() {
     const container = document.getElementById("assignmentsList");
-    container.innerHTML = html + `<button class="btn btn-secondary" onclick="loadAssignments()">Back</button>`;
-  } catch (err) {
-    alert(err.message);
+    const recent = document.getElementById("recentAssignments");
+    try {
+      const assignments = await apiFetch("/api/teacher/assignments");
+      const list = Array.isArray(assignments) ? assignments : [];
+      document.getElementById("countAssignments").textContent = String(list.length);
+      container.innerHTML = "";
+      recent.innerHTML = "";
+
+      if (list.length === 0) {
+        container.appendChild(el("div", { class: "empty-state", text: "No assignments yet. Create one above to begin!" }));
+        recent.appendChild(el("div", { class: "empty-state", text: "No recent assignments yet." }));
+        return;
+      }
+
+      list.forEach((a) => {
+        const total = Number(a.total_students || 0);
+        const completed = Number(a.completed_count || 0);
+        const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+
+        const viewBtn = el("button", {
+          type: "button",
+          class: "btn-small primary",
+          text: "View Submissions",
+          onClick: () => viewSubmissions(a.id, a.title),
+        });
+        const exportBtn = el("button", {
+          type: "button",
+          class: "btn-small secondary",
+          text: "Export CSV",
+          onClick: () => exportCSV(a.id, exportBtn),
+        });
+
+        container.appendChild(
+          el("div", { class: "list-item" }, [
+            el("div", { class: "list-item-content" }, [
+              el("h3", { text: a.title }),
+              el("p", { text: `${a.class_name} • ${a.text_title}` }),
+              el("p", {}, [
+                "Unit: ",
+                el("code", { text: a.unit_id }),
+                ` • ${completed}/${total} completed`,
+              ]),
+            ]),
+            el("div", { class: "list-item-meta" }, [
+              el("span", { class: `stat-badge ${completed > 0 ? "completed" : "pending"}`, text: `${pct}% done` }),
+              el("div", { class: "action-group" }, [viewBtn, exportBtn]),
+            ]),
+          ])
+        );
+      });
+
+      list.slice(0, 5).forEach((a) => {
+        recent.appendChild(
+          el("div", { class: "list-item" }, [
+            el("div", { class: "list-item-content" }, [
+              el("h3", { text: a.title }),
+              el("p", { text: `${a.class_name} • ${a.text_title}` }),
+            ]),
+            el("div", { class: "list-item-meta" }, [
+              el("span", { class: "stat-badge pending", text: `${a.completed_count}/${a.total_students}` }),
+            ]),
+          ])
+        );
+      });
+    } catch (err) {
+      container.innerHTML = "";
+      container.appendChild(el("div", { class: "status error", text: err.message || "Failed to load assignments." }));
+    }
   }
-};
 
-// --- Export CSV ---
-window.exportCSV = async (assignmentId) => {
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/assignments/${assignmentId}/export-csv`, {
-      headers: authHeaders(),
-    });
-    const data = await res.json();
-    const blob = new Blob([data.csv], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `assignment_${assignmentId}_grades.csv`;
-    a.click();
-  } catch (err) {
-    alert(err.message);
-  }
-};
+  // --- Create assignment ---
+  document.getElementById("createAssignmentForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const statusEl = document.getElementById("createAssignmentStatus");
+    hideBanner(statusEl);
 
-// --- Load disputes ---
-async function loadDisputes() {
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/disputes`, { headers: authHeaders() });
-    const disputes = await res.json();
-    const container = document.getElementById("disputesList");
-    container.innerHTML = "";
+    const title = document.getElementById("assignTitle").value.trim();
+    const classId = document.getElementById("assignClass").value;
+    const textId = document.getElementById("assignText").value;
+    const unitId = document.getElementById("assignUnitId").value.trim();
+    const socraticRaw = document.getElementById("socraticQuestions").value.trim() || "[]";
+    const readingRaw = document.getElementById("readingCheckQuestions").value.trim() || "[]";
 
-    if (disputes.length === 0) {
-      container.innerHTML = '<div class="empty-state">No open disputes.</div>';
+    if (!title || !classId || !textId) {
+      showBanner(statusEl, "Please fill in title, class, and text.", "error");
       return;
     }
 
-    disputes.forEach((d) => {
-      const el = document.createElement("div");
-      el.className = "list-item";
-      el.innerHTML = `
-        <div class="list-item-content">
-          <h3>${d.student_anonymous_id}</h3>
-          <p>${d.message}</p>
-        </div>
-        <div class="list-item-meta">
-          ${d.created_at ? d.created_at.slice(0,10) : ""}
-          <br>
-          <textarea id="dispResp_${d.id}" rows="2" placeholder="Your response..."></textarea>
-          <br>
-          <button class="btn-small primary" onclick="resolveDispute(${d.id})">Resolve</button>
-        </div>
-      `;
-      container.appendChild(el);
-    });
-  } catch (err) {
-    console.error(err);
-  }
-};
+    try {
+      const sParsed = JSON.parse(socraticRaw);
+      const rParsed = JSON.parse(readingRaw);
+      if (!Array.isArray(sParsed) || !Array.isArray(rParsed)) {
+        throw new Error("Questions must be JSON arrays.");
+      }
+    } catch (err) {
+      showBanner(statusEl, `Invalid questions JSON: ${err.message}`, "error");
+      return;
+    }
 
-window.resolveDispute = async (disputeId) => {
-  const textarea = document.getElementById(`dispResp_${disputeId}`);
-  const response = textarea.value;
-  if (!response) {
-    alert("Please write a response first");
-    return;
+    const btn = document.getElementById("createAssignmentBtn");
+    setButtonBusy(btn, true, "Creating...");
+
+    try {
+      const formData = new FormData();
+      formData.append("title", title);
+      formData.append("text_id", textId);
+      formData.append("class_id", classId);
+      if (unitId) formData.append("unit_id", unitId);
+      formData.append("socratic_questions", socraticRaw);
+      formData.append("reading_check_questions", readingRaw);
+
+      const data = await apiFetch("/api/teacher/assignments", { method: "POST", body: formData });
+      showBanner(statusEl, `Created "${data.title}" (Unit ID: ${data.unit_id}).`, "success");
+      document.getElementById("createAssignmentForm").reset();
+      await loadAssignments();
+    } catch (err) {
+      showBanner(statusEl, err.message || "Failed to create assignment.", "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- Generate questions ("Do a call") ---
+  document.getElementById("generateQuestionsBtn").addEventListener("click", async () => {
+    const statusEl = document.getElementById("createAssignmentStatus");
+    const textId = document.getElementById("assignText").value;
+    if (!textId) {
+      showBanner(statusEl, "Please upload and select a text first.", "error");
+      return;
+    }
+
+    const btn = document.getElementById("generateQuestionsBtn");
+    setButtonBusy(btn, true, "Calling AI...");
+
+    try {
+      const data = await apiFetch(`/api/teacher/texts/${encodeURIComponent(textId)}/generate-questions`, {
+        method: "POST",
+      });
+      document.getElementById("socraticQuestions").value = JSON.stringify(data.socratic_questions || [], null, 2);
+      document.getElementById("readingCheckQuestions").value = JSON.stringify(data.reading_check_questions || [], null, 2);
+      showBanner(statusEl, "Drafted Socratic & reading-check questions! Feel free to edit before saving.", "success");
+    } catch (err) {
+      showBanner(statusEl, err.message || "AI generation failed.", "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- View submissions ---
+  async function viewSubmissions(assignmentId, assignmentTitle) {
+    const container = document.getElementById("assignmentsList");
+    try {
+      const submissions = await apiFetch(`/api/teacher/assignments/${encodeURIComponent(assignmentId)}/submissions`);
+      const list = Array.isArray(submissions) ? submissions : [];
+      container.innerHTML = "";
+
+      container.appendChild(el("h3", { style: "margin-bottom:12px;", text: `Submissions — ${assignmentTitle || `Assignment #${assignmentId}`}` }));
+
+      if (list.length === 0) {
+        container.appendChild(el("div", { class: "empty-state", style: "margin-bottom:12px;", text: "No submissions yet." }));
+      } else {
+        list.forEach((s) => {
+          const contentNodes = [
+            el("h3", { text: s.student_anonymous_id }),
+            el("p", {}, [
+              "Status: ",
+              el("strong", { text: statusLabel(s.status) }),
+              " • AI Confidence: ",
+              el("strong", { text: s.ai_confidence_score ?? "—" }),
+              "/10 • Final Grade: ",
+              el("strong", { text: s.final_grade ?? "—" }),
+              "/10",
+            ]),
+          ];
+          if (s.dispute_message) {
+            contentNodes.push(el("p", { class: "dispute-note", text: `Dispute: ${s.dispute_message}` }));
+          }
+
+          container.appendChild(
+            el("div", { class: "list-item" }, [
+              el("div", { class: "list-item-content" }, contentNodes),
+              el("div", { class: "list-item-meta" }, [
+                el("span", { class: `status-badge ${s.status || "started"}`, text: statusLabel(s.status) }),
+                el("span", { text: formatDate(s.created_at) }),
+              ]),
+            ])
+          );
+        });
+      }
+
+      container.appendChild(
+        el("button", {
+          type: "button",
+          class: "btn btn-secondary btn-auto",
+          style: "margin-top:8px;",
+          text: "Back to Assignments",
+          onClick: loadAssignments,
+        })
+      );
+    } catch (err) {
+      toast(err.message || "Could not load submissions.", "error");
+    }
   }
 
-  try {
-    const formData = new FormData();
-    formData.append("response", response);
-    const res = await fetch(`${API_BASE}/api/teacher/disputes/${disputeId}/resolve`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: formData,
-    });
-    if (!res.ok) throw new Error("Failed to resolve");
-    textarea.value = "";
-    loadDisputes();
-  } catch (err) {
-    alert(err.message);
-  }
-};
-
-// --- Purge unit ---
-document.getElementById("purgeBtn").addEventListener("click", async () => {
-  const unitId = document.getElementById("purgeUnitId").value;
-  if (!unitId) {
-    alert("Enter a unit ID");
-    return;
-  }
-  if (!confirm(`Are you sure you want to purge all data for unit ${unitId}? This cannot be undone.`)) {
-    return;
+  // --- Export CSV ---
+  async function exportCSV(assignmentId, btn) {
+    setButtonBusy(btn, true, "Exporting...");
+    try {
+      const data = await apiFetch(`/api/teacher/assignments/${encodeURIComponent(assignmentId)}/export-csv`);
+      const blob = new Blob([data.csv || ""], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `assignment_${String(assignmentId).replace(/[^0-9]/g, "")}_grades.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast("Grades CSV downloaded.", "success");
+    } catch (err) {
+      toast(err.message || "CSV export failed.", "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
   }
 
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/units/${unitId}/purge`, {
-      method: "POST",
-      headers: authHeaders(),
-    });
-    if (!res.ok) throw new Error("Purge failed");
-    document.getElementById("purgeResult").textContent = `Unit ${unitId} purged.`;
-    document.getElementById("purgeResult").className = "status success";
-    document.getElementById("purgeResult").classList.remove("hidden");
-    document.getElementById("purgeUnitId").value = "";
-  } catch (err) {
-    document.getElementById("purgeResult").textContent = err.message;
-    document.getElementById("purgeResult").className = "status error";
-    document.getElementById("purgeResult").classList.remove("hidden");
-  }
-});
+  // --- Load disputes ---
+  async function loadDisputes() {
+    const container = document.getElementById("disputesList");
+    try {
+      const disputes = await apiFetch("/api/teacher/disputes");
+      const list = Array.isArray(disputes) ? disputes : [];
+      document.getElementById("countDisputes").textContent = String(list.length);
+      container.innerHTML = "";
 
-// --- Initial load ---
-loadClasses();
-loadTexts();
-loadAssignments();
-loadDisputes();
+      if (list.length === 0) {
+        container.appendChild(el("div", { class: "empty-state", text: "No open disputes — peaceful reading room vibes!" }));
+        return;
+      }
+
+      list.forEach((d) => {
+        const textarea = el("textarea", {
+          class: "inline-textarea",
+          rows: 2,
+          maxlength: 1000,
+          placeholder: "Write your thoughtful response...",
+          "aria-label": `Response to ${d.student_anonymous_id}`,
+        });
+
+        const resolveBtn = el("button", {
+          type: "button",
+          class: "btn-small primary",
+          text: "Resolve Dispute",
+          onClick: async () => {
+            const responseText = textarea.value.trim();
+            if (!responseText) {
+              toast("Please write a response first.", "error");
+              textarea.focus();
+              return;
+            }
+            setButtonBusy(resolveBtn, true, "Resolving...");
+            try {
+              const formData = new FormData();
+              formData.append("response", responseText);
+              await apiFetch(`/api/teacher/disputes/${encodeURIComponent(d.id)}/resolve`, {
+                method: "POST",
+                body: formData,
+              });
+              toast("Dispute resolved.", "success");
+              await loadDisputes();
+            } catch (err) {
+              toast(err.message || "Failed to resolve dispute.", "error");
+              setButtonBusy(resolveBtn, false);
+            }
+          },
+        });
+
+        container.appendChild(
+          el("div", { class: "list-item" }, [
+            el("div", { class: "list-item-content" }, [
+              el("h3", { text: d.student_anonymous_id }),
+              el("p", { text: d.message }),
+              el("div", { class: "dispute-reply-box" }, [
+                textarea,
+                el("div", {}, [resolveBtn]),
+              ]),
+            ]),
+            el("div", { class: "list-item-meta" }, [
+              el("span", { class: "role-badge open", text: "Open" }),
+              el("span", { text: formatDate(d.created_at) }),
+            ]),
+          ])
+        );
+      });
+    } catch (err) {
+      container.innerHTML = "";
+      container.appendChild(el("div", { class: "status error", text: err.message || "Failed to load disputes." }));
+    }
+  }
+
+  // --- Purge unit ---
+  document.getElementById("purgeBtn").addEventListener("click", async () => {
+    const resultEl = document.getElementById("purgeResult");
+    const unitId = document.getElementById("purgeUnitId").value.trim();
+    if (!unitId) {
+      showBanner(resultEl, "Please enter a Unit ID.", "error");
+      return;
+    }
+    if (!window.confirm(`Permanently delete ALL student submissions, disputes, and assignments for unit "${unitId}"? This cannot be undone.`)) {
+      return;
+    }
+
+    const btn = document.getElementById("purgeBtn");
+    setButtonBusy(btn, true, "Purging...");
+
+    try {
+      const data = await apiFetch(`/api/teacher/units/${encodeURIComponent(unitId)}/purge`, {
+        method: "POST",
+      });
+      showBanner(
+        resultEl,
+        `Purged unit "${data.purged_unit || unitId}" — ${data.purged_assignments ?? 0} assignment(s), ${data.purged_submissions ?? 0} submission(s), ${data.purged_disputes ?? 0} dispute(s) removed.`,
+        "success"
+      );
+      document.getElementById("purgeUnitId").value = "";
+      await Promise.all([loadAssignments(), loadDisputes()]);
+    } catch (err) {
+      showBanner(resultEl, err.message || "Purge failed.", "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- Initial load ---
+  loadClasses();
+  loadTexts();
+  loadAssignments();
+  loadDisputes();
+})();

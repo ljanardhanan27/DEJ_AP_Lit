@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" fill="none" role="img" aria-label="The Cardigan Poet reading companion">
+  <circle cx="40" cy="40" r="37" fill="#f3eadb" stroke="#1f4e3d" stroke-width="2.5"/>
+  <!-- Soft halo sparkles -->
+  <path d="M17 22l1.3-3 1.3 3 3 1.3-3 1.3-1.3 3-1.3-3-3-1.3 3-1.3Z" fill="#d4a644"/>
+  <path d="M62 24l1-2.2 1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1Z" fill="#d4a644"/>
+  <!-- Cozy knit cardigan shoulders -->
+  <path d="M15 66c2-16 11-26 25-26s23 10 25 26" fill="#fffdf9" stroke="#241914" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Forest green trim / V-neck -->
+  <path d="M30 41l10 18 10-18" stroke="#1f4e3d" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M22 65c1-9 4-15 8-19M58 65c-1-9-4-15-8-19" stroke="#e5d8c5" stroke-width="2" stroke-dasharray="3 3" stroke-linecap="round"/>
+  <!-- Knit cable pattern -->
+  <path d="M24 55c2-2 2-4 0-6M56 55c-2-2-2-4 0-6" stroke="#c8b69c" stroke-width="1.8" stroke-linecap="round"/>
+  <!-- Burgundy buttons -->
+  <circle cx="40" cy="61" r="2.1" fill="#7a1f32"/>
+  <!-- Tiny star patches on elbows/collar -->
+  <path d="M25 49l1-2 1 2 2 1-2 1-1 2-1-2-2-1 2-1Z" fill="#1f4e3d"/>
+  <path d="M55 49l1-2 1 2 2 1-2 1-1 2-1-2-2-1 2-1Z" fill="#1f4e3d"/>
+  <!-- Burgundy scarf loop -->
+  <path d="M29 41c4 5 18 5 22 0" stroke="#7a1f32" stroke-width="4.5" stroke-linecap="round"/>
+  <!-- Fountain pen peeking out of heart pocket -->
+  <path d="M40 34V16" stroke="#241914" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M40 12l5 8-2.5 5h-5L35 20l5-8Z" fill="#b8892a" stroke="#241914" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="40" cy="20" r="1.2" fill="#241914"/>
+  <!-- Tiny mirrorball floating top right -->
+  <circle cx="57" cy="18" r="5" fill="#e5d8c5" stroke="#241914" stroke-width="1.5"/>
+  <path d="M52 18h10M57 13v10" stroke="#fffdf9" stroke-width="1"/>
+</svg>

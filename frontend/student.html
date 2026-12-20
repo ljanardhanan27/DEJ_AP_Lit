@@ -1,132 +1,199 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Student — DEJ Journal</title>
-<link rel="stylesheet" href="css/style.css">
-<link rel="stylesheet" href="css/student.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Student Reading Room — DEJ Journal</title>
+  <link rel="icon" type="image/svg+xml" href="assets/logo-quill.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/student.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
   <div class="student-container">
-    <header class="student-header">
-      <div class="header-left">
-        <h1>DEJ Journal</h1>
-        <p id="studentInfo">Student ID: <span id="anonIdDisplay">—</span></p>
+    <header class="app-header">
+      <div class="header-brand-row">
+        <img src="assets/logo-quill.svg" alt="DEJ logo" class="header-logo" width="44" height="44">
+        <div>
+          <h1>DEJ Reading Room</h1>
+          <p class="header-subtitle" id="studentInfo">
+            ID: <code id="anonIdDisplay">—</code>
+            <span id="classNameDisplay"></span>
+          </p>
+        </div>
       </div>
       <div class="header-right">
-        <button class="btn btn-secondary" id="logoutBtn">Log Out</button>
-        <button class="btn btn-primary" id="downloadPdfBtn">Download PDF Journal</button>
+        <div class="header-companion-chip" id="companionBadge"></div>
+        <button type="button" class="btn btn-secondary btn-auto hidden" id="backToShelfBtn">All Assignments</button>
+        <button type="button" class="btn btn-primary btn-auto hidden" id="downloadPdfBtn">Export PDF</button>
+        <button type="button" class="btn btn-secondary btn-auto" id="logoutBtn">Log Out</button>
       </div>
     </header>
 
-    <div class="student-main">
-      <!-- Left: Text + Annotation -->
-      <div class="panel text-panel">
-        <div class="panel-header">
-          <h2 id="panelTitle">Reading</h2>
-          <span class="status-badge" id="stepBadge">Step 1: Reading Check</span>
+    <div id="studentStatus" class="status hidden" role="status" aria-live="polite" style="margin-bottom:16px;"></div>
+
+    <main id="main-content">
+      <!-- Assignment Shelf (shown when no ?id= is selected) -->
+      <section id="assignmentShelf" class="card hidden" aria-labelledby="shelfHeading">
+        <div class="card-header-row">
+          <img src="assets/motif-feather-compass.svg" alt="" class="card-motif-icon" width="38" height="38">
+          <div>
+            <h2 id="shelfHeading">Your Reading Assignments</h2>
+            <p class="small">Pick a passage below to open your Double-Entry Journal.</p>
+          </div>
+        </div>
+        <div id="assignmentsGrid" class="assignment-shelf-grid">
+          <div class="empty-state">Loading assignments...</div>
+        </div>
+      </section>
+
+      <!-- Active Journal Workspace -->
+      <div id="journalWorkspace" class="student-main hidden">
+        <!-- Left: Text + Steps -->
+        <div class="panel text-panel">
+          <div class="panel-header">
+            <div>
+              <h2 id="panelTitle">Reading</h2>
+              <p class="reading-meta" id="readingMeta"></p>
+            </div>
+            <span class="status-badge started" id="stepBadge">Step 1: Reading Check</span>
+          </div>
+
+          <!-- Text excerpt -->
+          <div class="text-excerpt" id="textExcerpt" aria-label="Reading passage">
+            <p class="empty">Loading text...</p>
+          </div>
+
+          <!-- Reading Check -->
+          <section id="readingCheckSection" class="section" aria-labelledby="rcHeading">
+            <div class="section-head">
+              <img src="assets/motif-hourglass.svg" alt="" width="28" height="28">
+              <h3 id="rcHeading">Reading Check</h3>
+            </div>
+            <p class="small">Answer these briefly to show you've read the text and unlock Socratic dialogue.</p>
+            <div id="readingCheckQuestions"></div>
+            <button type="button" class="btn btn-forest btn-auto" id="submitReadingCheck">Submit Reading Check</button>
+            <div id="readingCheckFeedback" class="hidden"></div>
+          </section>
+
+          <!-- Socratic Dialogue -->
+          <section id="socraticSection" class="section hidden" aria-labelledby="socraticHeading">
+            <div class="section-head">
+              <img src="assets/motif-mirrorball.svg" alt="" width="28" height="28">
+              <h3 id="socraticHeading">Socratic Dialogue</h3>
+            </div>
+            <p class="small">Respond to the question and follow-ups (4 student turns to complete your journal).</p>
+            <div id="dialogueContainer" aria-live="polite"></div>
+            <div id="aiQuestionDisplay"></div>
+            <div class="form-group">
+              <label for="studentDialogueResponse">Your Response</label>
+              <textarea id="studentDialogueResponse" rows="3" maxlength="2000" placeholder="Share your interpretation and cite a detail from the passage..."></textarea>
+            </div>
+            <button type="button" class="btn btn-primary btn-auto" id="sendDialogueTurn">Send Response</button>
+          </section>
+
+          <!-- Annotation Tools -->
+          <section id="annotationSection" class="section hidden" aria-labelledby="annotateHeading">
+            <div class="section-head">
+              <img src="assets/motif-stitched-bolt.svg" alt="" width="28" height="28">
+              <h3 id="annotateHeading">This Is Me Annotating</h3>
+            </div>
+            <p class="small">Highlight any phrase in the passage above to capture a quote, then add your analysis below.</p>
+            <div class="annotation-tools">
+              <button type="button" class="btn btn-secondary btn-auto" id="voiceBtn">Record Voice Note</button>
+              <span id="voiceStatus" class="small"></span>
+            </div>
+            <div class="form-group">
+              <label for="quoteText">Selected Quote <span style="font-weight:400; color:var(--ink-muted);">(auto-captured when you highlight text)</span></label>
+              <input type="text" id="quoteText" readonly placeholder="Highlight text in the passage above">
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="quotePage">Page / Line Number</label>
+                <input type="text" id="quotePage" maxlength="30" placeholder="e.g. p. 42 or line 7">
+              </div>
+              <div class="form-group" style="display:flex; align-items:flex-end;">
+                <button type="button" class="btn btn-secondary" id="clearQuoteBtn">Clear Quote</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="annotationText">Your Annotation / Analysis</label>
+              <textarea id="annotationText" rows="3" maxlength="2000" placeholder="What motif, diction choice, or tone shift stands out here?"></textarea>
+            </div>
+            <button type="button" class="btn btn-primary btn-auto" id="saveAnnotation">Save Annotation &amp; Quote</button>
+          </section>
+
+          <!-- Saved Entries -->
+          <section id="savedSection" class="section" aria-labelledby="entriesHeading">
+            <div class="section-head">
+              <img src="assets/motif-scarf.svg" alt="" width="28" height="28">
+              <h3 id="entriesHeading">Your Journal Entries</h3>
+            </div>
+            <div id="journalEntries"><div class="empty-state">No entries saved yet — capture a quote or thought above!</div></div>
+          </section>
         </div>
 
-        <!-- Text excerpt -->
-        <div class="text-excerpt" id="textExcerpt">
-          <p class="empty">Loading text...</p>
-        </div>
+        <!-- Right: Progress Rail -->
+        <aside class="panel progress-panel" aria-label="Progress and grade dispute">
+          <div>
+            <h2 style="font-size:1.25rem; margin-bottom:12px;">Journal Progress</h2>
+            <div class="progress-card">
+              <div class="progress-item">
+                <span class="label">Reading Check</span>
+                <span class="value" id="progressReading">Pending</span>
+              </div>
+              <div class="progress-item">
+                <span class="label">Dialogue Turns</span>
+                <span class="value" id="progressDialogue">0/4</span>
+              </div>
+              <div class="progress-item">
+                <span class="label">Annotations</span>
+                <span class="value" id="progressAnnotations">0</span>
+              </div>
+              <div class="progress-item">
+                <span class="label">Quotes</span>
+                <span class="value" id="progressQuotes">0</span>
+              </div>
+              <div class="progress-item">
+                <span class="label">AI Confidence</span>
+                <span class="value" id="progressConfidence">—</span>
+              </div>
+              <div class="progress-item">
+                <span class="label">Final Grade</span>
+                <span class="value" id="progressGrade">—</span>
+              </div>
+            </div>
+          </div>
 
-        <!-- Reading Check -->
-        <div id="readingCheckSection" class="section">
-          <h3>Reading Check</h3>
-          <p class="small">Answer these briefly to show you've read the text.</p>
-          <div id="readingCheckQuestions"></div>
-          <button class="btn btn-primary" id="submitReadingCheck">Submit Reading Check</button>
-        </div>
+          <div class="dispute-card">
+            <h3>Dispute Your Grade</h3>
+            <p class="small">Think your work deserves a closer look? Send a brief note to your teacher.</p>
+            <label for="disputeMessage" class="sr-only">Dispute message</label>
+            <textarea id="disputeMessage" rows="3" maxlength="1000" placeholder="Explain what your teacher should reconsider..."></textarea>
+            <button type="button" class="btn btn-secondary" id="submitDispute">Send Dispute</button>
+            <div id="disputeStatusBox" class="dispute-status-box hidden"></div>
+          </div>
 
-        <!-- Socratic Dialogue -->
-        <div id="socraticSection" class="section hidden">
-          <h3>Socratic Dialogue</h3>
-          <p class="small">Answer the question. Then respond to the follow-up. (Max 4 turns)</p>
-          <div id="dialogueContainer"></div>
-          <div id="aiQuestionDisplay"></div>
-          <div class="form-group">
-            <label>Your Response</label>
-            <textarea id="studentDialogueResponse" rows="3" placeholder="Type your answer..."></textarea>
+          <div class="companion-mini-picker">
+            <h3>Switch Companion</h3>
+            <div id="companionMiniPicker"></div>
           </div>
-          <button class="btn btn-primary" id="sendDialogueTurn">Send Response</button>
-        </div>
-
-        <!-- Annotation tools -->
-        <div id="annotationSection" class="section hidden">
-          <h3>Annotate</h3>
-          <p class="small">Highlight text to capture a quote. Add your thoughts below.</p>
-          <div class="annotation-tools">
-            <button class="btn btn-secondary" id="voiceBtn">🎤 Record Voice Note</button>
-            <span id="voiceStatus" class="small"></span>
-          </div>
-          <div class="form-group">
-            <label>Your Annotation</label>
-            <textarea id="annotationText" rows="3" placeholder="Write your thoughts about the highlighted text..."></textarea>
-          </div>
-          <div class="form-group">
-            <label>Quote (auto-captured from highlight)</label>
-            <input type="text" id="quoteText" readonly placeholder="Select text in the excerpt above">
-          </div>
-          <div class="form-group">
-            <label>Page Number</label>
-            <input type="text" id="quotePage" placeholder="e.g. 42">
-          </div>
-          <button class="btn btn-primary" id="saveAnnotation">Save Annotation + Quote</button>
-        </div>
-
-        <!-- Saved items -->
-        <div id="savedSection" class="section">
-          <h3>Your Journal Entries</h3>
-          <div id="journalEntries"></div>
-        </div>
+        </aside>
       </div>
+    </main>
 
-      <!-- Right: Progress -->
-      <div class="panel progress-panel">
-        <div class="panel-header">
-          <h2>Progress</h2>
-        </div>
-        <div class="progress-card">
-          <div class="progress-item">
-            <span class="label">Reading Check</span>
-            <span class="value" id="progressReading">—</span>
-          </div>
-          <div class="progress-item">
-            <span class="label">Dialogue Turns</span>
-            <span class="value" id="progressDialogue">0/4</span>
-          </div>
-          <div class="progress-item">
-            <span class="label">Annotations</span>
-            <span class="value" id="progressAnnotations">0</span>
-          </div>
-          <div class="progress-item">
-            <span class="label">Quotes</span>
-            <span class="value" id="progressQuotes">0</span>
-          </div>
-          <div class="progress-item">
-            <span class="label">AI Confidence</span>
-            <span class="value" id="progressConfidence">—</span>
-          </div>
-          <div class="progress-item">
-            <span class="label">Final Grade</span>
-            <span class="value" id="progressGrade">—</span>
-          </div>
-        </div>
-
-        <div class="dispute-card">
-          <h3>Dispute Your Grade</h3>
-          <p class="small">Think your grade is too low? Send a message to your teacher.</p>
-          <textarea id="disputeMessage" rows="3" placeholder="I did better than this because..."></textarea>
-          <button class="btn btn-secondary" id="submitDispute">Send Dispute</button>
-        </div>
-      </div>
-    </div>
+    <footer class="site-footer">
+      <p class="literary-quip" id="literaryQuip">Long story short, I survived the Socratic dialogue.</p>
+      <p>Your entries are encrypted and stored only for this unit.</p>
+    </footer>
   </div>
 
-  <script src="js/student.js"></script>
+  <script src="js/literary.js" defer></script>
+  <script src="js/student.js" defer></script>
 </body>
 </html>
