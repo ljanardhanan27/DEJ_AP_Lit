@@ -1,88 +1,173 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DEJ — AP Lit Double-Entry Journal</title>
-<link rel="stylesheet" href="css/style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DEJ — AP Lit Double-Entry Journal</title>
+  <link rel="icon" type="image/svg+xml" href="assets/logo-quill.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <div class="container">
-    <header>
-      <h1>DEJ</h1>
-      <p class="subtitle">AP Lit Double-Entry Journal</p>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <div class="landing-container">
+    <header class="landing-hero">
+      <span class="eyebrow">
+        <img src="assets/motif-mirrorball.svg" alt="" width="18" height="18">
+        The Tortured AP Lit Department
+      </span>
+
+      <div class="hero-brand">
+        <img src="assets/logo-quill.svg" alt="DEJ fountain pen and journal emblem" class="hero-logo" width="60" height="60">
+        <h1>DEJ Journal</h1>
+      </div>
+
+      <p class="hero-subtitle">All Too Well-Read — your encrypted AP Lit Double-Entry Journal.</p>
+      <p class="hero-note">
+        Read closely, annotate bravely, debate with a Socratic companion, and export a polished two-column journal PDF.
+        No names stored. No margins left blank.
+      </p>
+
+      <div class="literary-shelf" aria-label="Featured literary motifs">
+        <span class="motif-pill">
+          <img src="assets/motif-scarf.svg" alt="" width="22" height="22">
+          All Too Well-Read
+        </span>
+        <span class="motif-pill">
+          <img src="assets/motif-stitched-bolt.svg" alt="" width="22" height="22">
+          Frankenstein • Stitched Notes
+        </span>
+        <span class="motif-pill">
+          <img src="assets/motif-thread-sun.svg" alt="" width="22" height="22">
+          Ceremony • Woven Threads
+        </span>
+        <span class="motif-pill">
+          <img src="assets/motif-feather-compass.svg" alt="" width="22" height="22">
+          Song of Solomon • Compass
+        </span>
+      </div>
     </header>
 
-    <div class="card">
-      <h2>Log In</h2>
-      <form id="loginForm">
-        <div class="form-group">
-          <label>Username</label>
-          <input type="text" id="loginUsername" required>
+    <main id="main-content">
+      <!-- Reading Companion Picker (localStorage only, zero backend PII) -->
+      <section class="companion-panel" aria-labelledby="companionHeading">
+        <div class="companion-panel-head">
+          <h2 id="companionHeading">Choose Your Reading Companion</h2>
+          <span>Stored locally in your browser — just for vibes</span>
         </div>
-        <div class="form-group">
-          <label>Password</label>
-          <input type="password" id="loginPassword" required>
-        </div>
-        <button type="submit" class="btn btn-primary">Log In</button>
-      </form>
-      <p class="divider">Teacher account</p>
-    </div>
+        <div id="companionPicker"></div>
+      </section>
 
-    <div class="card">
-      <h2>Register Teacher</h2>
-      <form id="registerForm">
-        <div class="form-group">
-          <label>Choose Username</label>
-          <input type="text" id="regUsername" required>
-        </div>
-        <div class="form-group">
-          <label>Choose Password</label>
-          <input type="password" id="regPassword" required>
-        </div>
-        <button type="submit" class="btn btn-secondary">Create Account</button>
-      </form>
-    </div>
+      <div id="statusMsg" class="status hidden" role="status" aria-live="polite"></div>
 
-    <div class="card student-card">
-      <h2>Student Access</h2>
-      <p class="small">Enter your class code and your anonymous ID to begin.</p>
-      <form id="studentJoinForm">
-        <div class="form-group">
-          <label>Class Code</label>
-          <input type="text" id="joinClassCode" placeholder="ABCD1234" required>
-        </div>
-        <div class="form-group">
-          <label>Your Anonymous ID (leave blank if joining without one)</label>
-          <input type="text" id="joinAnonymousId" placeholder="e.g. student_abcd1234">
-        </div>
-        <button type="submit" class="btn btn-primary">Join Class</button>
-      </form>
-    </div>
+      <div class="portal-grid">
+        <!-- Student Card (Primary CTA) -->
+        <section class="card student-card" aria-labelledby="studentAccessHeading">
+          <div class="card-header-row">
+            <img src="assets/motif-cabin.svg" alt="" class="card-motif-icon" width="38" height="38">
+            <div>
+              <h2 id="studentAccessHeading">Student Reading Room</h2>
+              <p class="small">Enter your class code and anonymous ID to begin your journal.</p>
+            </div>
+          </div>
 
-    <div class="card">
-      <h2>Admin Access</h2>
-      <p class="small">System administrator login. Admin accounts are created directly in the database.</p>
-      <form id="adminLoginForm">
-        <div class="form-group">
-          <label>Username</label>
-          <input type="text" id="adminUsername" required>
-        </div>
-        <div class="form-group">
-          <label>Password</label>
-          <input type="password" id="adminPassword" required>
-        </div>
-        <button type="submit" class="btn btn-primary">Admin Log In</button>
-      </form>
-    </div>
+          <form id="studentJoinForm" novalidate>
+            <div class="form-group">
+              <label for="joinClassCode">Class Code</label>
+              <input type="text" id="joinClassCode" placeholder="e.g. ABCD1234" maxlength="20" autocomplete="off" required>
+            </div>
+            <div class="form-group">
+              <label for="joinAnonymousId">Your Anonymous ID <span style="font-weight:400; color:var(--ink-muted);">(leave blank if joining fresh)</span></label>
+              <input type="text" id="joinAnonymousId" placeholder="e.g. student_abcd1234" maxlength="50" autocomplete="off">
+            </div>
+            <button type="submit" class="btn btn-forest" id="studentJoinBtn">Enter Reading Room</button>
+          </form>
 
-    <div id="statusMsg" class="status hidden"></div>
+          <div class="student-perks">
+            <span>Encrypted writing</span>
+            <span>Socratic 4-turn dialogue</span>
+            <span>One-click PDF export</span>
+          </div>
+        </section>
 
-    <footer>
-      <p>Data is encrypted and purged at the end of each unit. Only you and your teacher can see your work.</p>
+        <!-- Teacher & Admin Column -->
+        <div>
+          <section class="card teacher-card" aria-labelledby="teacherHeading">
+            <div class="card-header-row">
+              <img src="assets/motif-hourglass.svg" alt="" class="card-motif-icon" width="38" height="38">
+              <div>
+                <h2 id="teacherHeading">Teacher Desk</h2>
+                <p class="small">Dear Reader: manage classes, texts, questions, and disputes.</p>
+              </div>
+            </div>
+
+            <div class="auth-subtabs" role="tablist" aria-label="Teacher account options">
+              <button type="button" class="auth-subtab active" role="tab" aria-selected="true" data-teacher-tab="login">Log In</button>
+              <button type="button" class="auth-subtab" role="tab" aria-selected="false" data-teacher-tab="register">Register</button>
+            </div>
+
+            <form id="loginForm">
+              <div class="form-group">
+                <label for="loginUsername">Username</label>
+                <input type="text" id="loginUsername" autocomplete="username" maxlength="50" required>
+              </div>
+              <div class="form-group">
+                <label for="loginPassword">Password</label>
+                <input type="password" id="loginPassword" autocomplete="current-password" required>
+              </div>
+              <button type="submit" class="btn btn-primary" id="loginSubmitBtn">Log In to Teacher Desk</button>
+            </form>
+
+            <form id="registerForm" class="hidden">
+              <div class="form-group">
+                <label for="regUsername">Choose Username</label>
+                <input type="text" id="regUsername" autocomplete="username" maxlength="50" placeholder="letters, numbers, _, -, ." required>
+              </div>
+              <div class="form-group">
+                <label for="regPassword">Choose Password <span style="font-weight:400; color:var(--ink-muted);">(min 8 characters)</span></label>
+                <input type="password" id="regPassword" autocomplete="new-password" minlength="8" required>
+              </div>
+              <button type="submit" class="btn btn-secondary" id="registerSubmitBtn">Create Teacher Account</button>
+            </form>
+          </section>
+
+          <section class="card admin-card" aria-labelledby="adminHeading">
+            <div class="card-header-row">
+              <img src="assets/motif-feather-compass.svg" alt="" class="card-motif-icon" width="38" height="38">
+              <div>
+                <h2 id="adminHeading">Admin Archive</h2>
+                <p class="small">Metadata-only system oversight. Admin accounts are provisioned directly.</p>
+              </div>
+            </div>
+
+            <form id="adminLoginForm">
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="adminUsername">Admin Username</label>
+                  <input type="text" id="adminUsername" autocomplete="username" maxlength="50" required>
+                </div>
+                <div class="form-group">
+                  <label for="adminPassword">Password</label>
+                  <input type="password" id="adminPassword" autocomplete="current-password" required>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-secondary" id="adminLoginBtn">Admin Log In</button>
+            </form>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <p class="literary-quip" id="literaryQuip">All Too Well-Read — I left my red scarf on page 42.</p>
+      <p>Student writing is encrypted and purged at the end of each unit. Only you and your teacher can see your work.</p>
     </footer>
   </div>
 
+  <script src="js/literary.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

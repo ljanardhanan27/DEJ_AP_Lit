@@ -1,175 +1,259 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Teacher Dashboard — DEJ</title>
-<link rel="stylesheet" href="css/style.css">
-<link rel="stylesheet" href="css/teacher.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Teacher Desk — DEJ Journal</title>
+  <link rel="icon" type="image/svg+xml" href="assets/logo-quill.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/teacher.css">
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
   <div class="teacher-container">
-    <header class="teacher-header">
-      <div class="header-left">
-        <h1>DEJ Teacher</h1>
-        <p id="teacherWelcome">Welcome, teacher</p>
+    <header class="app-header">
+      <div class="header-brand-row">
+        <img src="assets/logo-quill.svg" alt="DEJ logo" class="header-logo" width="44" height="44">
+        <div>
+          <h1>DEJ Teacher Desk</h1>
+          <p class="header-subtitle" id="teacherWelcome">Welcome back — Dear Reader, let's build close readers.</p>
+        </div>
       </div>
       <div class="header-right">
-        <button class="btn btn-secondary" id="logoutBtn">Log Out</button>
+        <div class="header-companion-chip" id="companionBadge"></div>
+        <button type="button" class="btn btn-secondary btn-auto" id="logoutBtn">Log Out</button>
       </div>
     </header>
 
-    <nav class="tabs">
-      <button class="tab active" data-tab="dashboard">Dashboard</button>
-      <button class="tab" data-tab="texts">Texts</button>
-      <button class="tab" data-tab="assignments">Assignments</button>
-      <button class="tab" data-tab="disputes">Disputes</button>
-      <button class="tab" data-tab="purge">Purge Data</button>
+    <div class="teacher-stats-strip" aria-label="Quick classroom counts">
+      <div class="mini-stat">
+        <div class="mini-stat-value" id="countClasses">—</div>
+        <div class="mini-stat-label">Classes</div>
+      </div>
+      <div class="mini-stat forest">
+        <div class="mini-stat-value" id="countTexts">—</div>
+        <div class="mini-stat-label">Texts</div>
+      </div>
+      <div class="mini-stat gold">
+        <div class="mini-stat-value" id="countAssignments">—</div>
+        <div class="mini-stat-label">Assignments</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-value" id="countDisputes">—</div>
+        <div class="mini-stat-label">Open Disputes</div>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Teacher sections">
+      <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="dashboard">Dashboard</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="texts">Texts</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="assignments">Assignments</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="disputes">Disputes</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="purge">Purge Unit</button>
     </nav>
 
-    <!-- Dashboard Tab -->
-    <section id="tab-dashboard" class="tab-panel active">
-      <div class="card">
-        <h2>Create Class</h2>
-        <form id="createClassForm">
-          <div class="form-group">
-            <label>Class Name</label>
-            <input type="text" id="className" maxlength="100" required placeholder="e.g. AP Lit Period 1">
+    <main id="main-content">
+      <!-- Dashboard Tab -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="teacher-grid">
+          <div class="card">
+            <div class="card-header-row">
+              <img src="assets/motif-cabin.svg" alt="" class="card-motif-icon" width="38" height="38">
+              <div>
+                <h2>Create Class</h2>
+                <p class="small">Generate a unique 8-character class code to share.</p>
+              </div>
+            </div>
+            <form id="createClassForm">
+              <div class="form-group">
+                <label for="className">Class Name</label>
+                <input type="text" id="className" maxlength="100" required placeholder="e.g. AP Lit Period 1">
+              </div>
+              <button type="submit" class="btn btn-primary" id="createClassBtn">Create Class</button>
+            </form>
+            <div id="createClassStatus" class="status hidden" role="status" aria-live="polite"></div>
           </div>
-          <button type="submit" class="btn btn-primary">Create Class</button>
-        </form>
-        <div id="createClassStatus" class="status hidden" style="margin-top:10px;"></div>
-      </div>
 
-      <div class="card">
-        <h2>My Classes</h2>
-        <div id="classesList">Loading classes...</div>
-      </div>
-
-      <div class="card">
-        <h2>Mass Add Students (Excel / CSV)</h2>
-        <p class="small">Upload a <code>.xlsx</code> or <code>.csv</code> roster. In auto-generate mode, student names are never saved in the database — download the generated CSV immediately to hand out IDs.</p>
-        <form id="importStudentsForm">
-          <div class="form-group">
-            <label>Select Class</label>
-            <select id="importClass" required></select>
+          <div class="card">
+            <div class="card-header-row">
+              <img src="assets/motif-thread-sun.svg" alt="" class="card-motif-icon" width="38" height="38">
+              <div>
+                <h2>Mass Add Students</h2>
+                <p class="small">Import <code>.csv</code> or <code>.xlsx</code>. In auto mode, names are never stored.</p>
+              </div>
+            </div>
+            <form id="importStudentsForm">
+              <div class="form-group">
+                <label for="importClass">Select Class</label>
+                <select id="importClass" required></select>
+              </div>
+              <div class="form-group">
+                <label for="importMode">Import Mode</label>
+                <select id="importMode">
+                  <option value="auto">Auto-generate anonymous IDs (names NOT saved)</option>
+                  <option value="existing_ids">Use IDs directly from the file</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="studentsFile">Roster File (.csv or .xlsx, max 2 MB)</label>
+                <input type="file" id="studentsFile" accept=".csv,.xlsx" required>
+              </div>
+              <button type="submit" class="btn btn-forest" id="importStudentsBtn">Import Students</button>
+            </form>
+            <div id="importResult" class="hidden" style="margin-top:14px;"></div>
           </div>
-          <div class="form-group">
-            <label>Import Mode</label>
-            <select id="importMode">
-              <option value="auto">Auto-generate anonymous IDs from roster (names NOT saved)</option>
-              <option value="existing_ids">Use IDs directly from the file</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>Roster File (.csv or .xlsx)</label>
-            <input type="file" id="studentsFile" accept=".csv,.xlsx" required>
-          </div>
-          <button type="submit" class="btn btn-primary">Import Students</button>
-        </form>
-        <div id="importResult" class="hidden" style="margin-top:14px;"></div>
-      </div>
-
-      <div class="card">
-        <h2>Recent Assignments</h2>
-        <div id="recentAssignments">Loading assignments...</div>
-      </div>
-    </section>
-
-    <!-- Texts Tab -->
-    <section id="tab-texts" class="tab-panel">
-      <div class="card">
-        <h2>Upload Text</h2>
-        <form id="uploadTextForm">
-          <div class="form-group">
-            <label>Title</label>
-            <input type="text" id="textTitle" required>
-          </div>
-          <div class="form-group">
-            <label>Author (optional)</label>
-            <input type="text" id="textAuthor" placeholder="e.g. William Shakespeare">
-          </div>
-          <div class="form-group">
-            <label>Text File (.txt)</label>
-            <input type="file" id="textFile" accept=".txt,.md">
-          </div>
-          <div class="form-group">
-            <label>Or paste content</label>
-            <textarea id="textContent" rows="6" placeholder="Paste the text excerpt here..."></textarea>
-          </div>
-          <button type="submit" class="btn btn-primary">Upload Text</button>
-        </form>
-      </div>
-
-      <div class="card">
-        <h2>My Texts</h2>
-        <div id="textsList">Loading texts...</div>
-      </div>
-    </section>
-
-    <!-- Assignments Tab -->
-    <section id="tab-assignments" class="tab-panel">
-      <div class="card">
-        <h2>Create Assignment</h2>
-        <form id="createAssignmentForm">
-          <div class="form-group">
-            <label>Assignment Title</label>
-            <input type="text" id="assignTitle" required>
-          </div>
-          <div class="form-group">
-            <label>Select Class</label>
-            <select id="assignClass" required></select>
-          </div>
-          <div class="form-group">
-            <label>Select Text</label>
-            <select id="assignText" required></select>
-          </div>
-          <div class="form-group">
-            <label>Unit ID (optional — reuse to group assignments for one purge)</label>
-            <input type="text" id="assignUnitId" maxlength="50" placeholder="e.g. unit-1 (leave blank to auto-generate)">
-          </div>
-          <button type="button" class="btn btn-secondary" id="generateQuestionsBtn">Do a Call — Generate Socratic Questions</button>
-          <div class="form-group" style="margin-top:12px;">
-            <label>Socratic Questions (JSON)</label>
-            <textarea id="socraticQuestions" rows="4" placeholder="[{&quot;id&quot;:1,&quot;question&quot;:&quot;...&quot;}]"></textarea>
-          </div>
-          <div class="form-group">
-            <label>Reading Check Questions (JSON)</label>
-            <textarea id="readingCheckQuestions" rows="3" placeholder="[{&quot;id&quot;:1,&quot;question&quot;:&quot;...&quot;}]"></textarea>
-          </div>
-          <button type="submit" class="btn btn-primary">Create Assignment</button>
-        </form>
-      </div>
-
-      <div class="card">
-        <h2>All Assignments</h2>
-        <div id="assignmentsList">Loading assignments...</div>
-      </div>
-    </section>
-
-    <!-- Disputes Tab -->
-    <section id="tab-disputes" class="tab-panel">
-      <div class="card">
-        <h2>Open Disputes</h2>
-        <div id="disputesList">Loading disputes...</div>
-      </div>
-    </section>
-
-    <!-- Purge Tab -->
-    <section id="tab-purge" class="tab-panel">
-      <div class="card">
-        <h2>Purge Unit Data</h2>
-        <p class="small">Permanently delete all student data for a unit. This cannot be undone.</p>
-        <div class="form-group">
-          <label>Unit ID</label>
-          <input type="text" id="purgeUnitId" placeholder="e.g. a1b2c3d4">
         </div>
-        <button type="button" class="btn btn-secondary" id="purgeBtn">Purge Unit Data</button>
-        <div id="purgeResult" class="status hidden"></div>
-      </div>
-    </section>
+
+        <div class="card">
+          <h2>My Classes</h2>
+          <div id="classesList"><div class="empty-state">Loading classes...</div></div>
+        </div>
+
+        <div class="card">
+          <h2>Recent Assignments</h2>
+          <div id="recentAssignments"><div class="empty-state">Loading assignments...</div></div>
+        </div>
+      </section>
+
+      <!-- Texts Tab -->
+      <section id="tab-texts" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <img src="assets/motif-stitched-bolt.svg" alt="" class="card-motif-icon" width="38" height="38">
+            <div>
+              <h2>Upload Reading Text</h2>
+              <p class="small">Upload a <code>.txt</code> or <code>.md</code> excerpt, or paste a passage directly (stored encrypted).</p>
+            </div>
+          </div>
+          <form id="uploadTextForm">
+            <div class="form-row">
+              <div class="form-group">
+                <label for="textTitle">Title</label>
+                <input type="text" id="textTitle" maxlength="200" required placeholder="e.g. Frankenstein — Chapter 5">
+              </div>
+              <div class="form-group">
+                <label for="textAuthor">Author (optional)</label>
+                <input type="text" id="textAuthor" maxlength="120" placeholder="e.g. Mary Shelley">
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="textFile">Text File (.txt or .md, max 500 KB)</label>
+              <input type="file" id="textFile" accept=".txt,.md">
+            </div>
+            <div class="form-group">
+              <label for="textContent">Or Paste Passage Content</label>
+              <textarea id="textContent" rows="6" placeholder="Paste the text excerpt here..."></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary" id="uploadTextBtn">Upload Text</button>
+          </form>
+          <div id="uploadTextStatus" class="status hidden" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="card">
+          <h2>My Texts Library</h2>
+          <div id="textsList"><div class="empty-state">Loading texts...</div></div>
+        </div>
+      </section>
+
+      <!-- Assignments Tab -->
+      <section id="tab-assignments" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <img src="assets/motif-hourglass.svg" alt="" class="card-motif-icon" width="38" height="38">
+            <div>
+              <h2>Create Assignment</h2>
+              <p class="small">Group assignments with the same Unit ID for clean end-of-unit purges.</p>
+            </div>
+          </div>
+
+          <form id="createAssignmentForm">
+            <div class="form-row">
+              <div class="form-group">
+                <label for="assignTitle">Assignment Title</label>
+                <input type="text" id="assignTitle" maxlength="200" required placeholder="e.g. Close Reading: The Creature's Awakening">
+              </div>
+              <div class="form-group">
+                <label for="assignUnitId">Unit ID (optional)</label>
+                <input type="text" id="assignUnitId" maxlength="50" placeholder="e.g. unit-1 (auto-generated if blank)">
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label for="assignClass">Select Class</label>
+                <select id="assignClass" required></select>
+              </div>
+              <div class="form-group">
+                <label for="assignText">Select Text</label>
+                <select id="assignText" required></select>
+              </div>
+            </div>
+
+            <div class="ai-call-bar">
+              <img src="assets/motif-mirrorball.svg" alt="" width="28" height="28">
+              <p><strong>Do a Call:</strong> Draft Socratic &amp; reading-check prompts from your selected passage in one click.</p>
+              <button type="button" class="btn btn-secondary btn-auto" id="generateQuestionsBtn">Generate Questions</button>
+            </div>
+
+            <div class="form-group">
+              <label for="socraticQuestions">Socratic Questions (JSON array)</label>
+              <textarea id="socraticQuestions" class="mono-input" rows="4" placeholder='[{"id": 1, "question": "..."}]'></textarea>
+            </div>
+            <div class="form-group">
+              <label for="readingCheckQuestions">Reading Check Questions (JSON array)</label>
+              <textarea id="readingCheckQuestions" class="mono-input" rows="3" placeholder='[{"id": 1, "question": "..."}]'></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary" id="createAssignmentBtn">Create Assignment</button>
+          </form>
+          <div id="createAssignmentStatus" class="status hidden" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="card">
+          <h2>All Assignments</h2>
+          <div id="assignmentsList"><div class="empty-state">Loading assignments...</div></div>
+        </div>
+      </section>
+
+      <!-- Disputes Tab -->
+      <section id="tab-disputes" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <img src="assets/motif-scarf.svg" alt="" class="card-motif-icon" width="38" height="38">
+            <div>
+              <h2>Open Disputes</h2>
+              <p class="small">Review student grade appeals and respond thoughtfully.</p>
+            </div>
+          </div>
+          <div id="disputesList"><div class="empty-state">Loading disputes...</div></div>
+        </div>
+      </section>
+
+      <!-- Purge Tab -->
+      <section id="tab-purge" class="tab-panel">
+        <div class="danger-zone">
+          <h2>Purge Unit Data</h2>
+          <p class="small">Permanently delete all student submissions, disputes, and assignments for a Unit ID belonging to your classes. Long story short — this cannot be undone.</p>
+          <div class="form-group" style="max-width:360px;">
+            <label for="purgeUnitId">Unit ID</label>
+            <input type="text" id="purgeUnitId" maxlength="50" placeholder="e.g. unit-1 or a1b2c3d4">
+          </div>
+          <button type="button" class="btn btn-danger btn-auto" id="purgeBtn">Purge Unit Data</button>
+          <div id="purgeResult" class="status hidden" role="status" aria-live="polite"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p class="literary-quip" id="literaryQuip">Dear Reader: bend when you can, cite when you must.</p>
+      <p>DEJ AP Lit Double-Entry Journal • Zero-PII classroom workflow</p>
+    </footer>
   </div>
 
+  <script src="js/literary.js"></script>
   <script src="js/teacher.js"></script>
 </body>
 </html>

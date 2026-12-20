@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" fill="none" role="img" aria-label="Victor's Spark reading companion inspired by Frankenstein">
+  <circle cx="40" cy="40" r="37" fill="#efe9df" stroke="#241914" stroke-width="2.5"/>
+  <!-- Electric halo arc -->
+  <path d="M18 32c3-11 12-18 22-18s19 7 22 18" stroke="#d4a644" stroke-width="2" stroke-dasharray="4 4" stroke-linecap="round"/>
+  <!-- Stitched leather journal body -->
+  <rect x="21" y="24" width="38" height="42" rx="5" fill="#4a3128" stroke="#241914" stroke-width="2.5"/>
+  <rect x="25" y="24" width="4" height="42" fill="#241914" fill-opacity="0.25"/>
+  <!-- Parchment page edge -->
+  <path d="M55 27h2a2 2 0 0 1 2 2v32a2 2 0 0 1-2 2h-2" fill="#faf5eb" stroke="#241914" stroke-width="1.5"/>
+  <!-- Brass rivets -->
+  <circle cx="24" cy="29" r="1.4" fill="#d4a644"/>
+  <circle cx="24" cy="61" r="1.4" fill="#d4a644"/>
+  <!-- Signature stitches across the cover -->
+  <path d="M29 44h26" stroke="#241914" stroke-width="1.8" stroke-dasharray="2 4"/>
+  <path d="M33 41v6M39 41v6M45 41v6M51 41v6" stroke="#faf5eb" stroke-width="2" stroke-linecap="round"/>
+  <!-- Bold lightning spark rising from journal -->
+  <path d="M43 9L31 28h8l-4 15 15-21h-8l1-13Z" fill="#f3c64d" stroke="#241914" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Tiny electric sparks -->
+  <path d="M18 42l-4-2M19 49l-4 1M62 39l4-2M62 47l4 1" stroke="#b8892a" stroke-width="2" stroke-linecap="round"/>
+</svg>

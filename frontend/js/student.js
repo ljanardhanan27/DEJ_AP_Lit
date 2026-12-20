@@ -1,674 +1,857 @@
-const API_BASE = window.API_BASE || (["localhost", "127.0.0.1"].includes(window.location.hostname) ? "http://localhost:8001" : "https://dej-ap-lit-backend.onrender.com");
+/* Student Reading Room logic — Bearer student_token JWT, XSS-safe DOM builders, zero double-submit bugs. */
+(function () {
+  "use strict";
 
-// --- Auth check ---
-const anonymousId = localStorage.getItem("anonymous_id");
-const classId = localStorage.getItem("class_id");
-const className = localStorage.getItem("class_name");
+  const {
+    API_BASE,
+    el,
+    safeParseArray,
+    setButtonBusy,
+    extractErrorMessage,
+    safeJson,
+    showBanner,
+    hideBanner,
+    toast,
+    renderCompanionBadge,
+    renderCompanionPicker,
+    renderLiteraryQuip,
+    clearAuth,
+    statusLabel,
+    sanitizeFilename,
+  } = window.DEJ;
 
-if (!anonymousId) {
-  window.location.href = "index.html";
-}
+  // --- Auth check ---
+  const studentToken = localStorage.getItem("student_token");
+  const anonymousId = localStorage.getItem("anonymous_id");
+  const className = localStorage.getItem("class_name");
 
-document.getElementById("anonIdDisplay").textContent = anonymousId;
-document.getElementById("logoutBtn").addEventListener("click", () => {
-  localStorage.clear();
-  window.location.href = "index.html";
-});
-
-// --- State ---
-let currentAssignment = null;
-let currentSubmission = null;
-let currentTextContent = "";
-let dialogueTurnCount = 0;
-let highlightedText = "";
-let selectedQuote = "";
-
-// --- IndexedDB for offline support ---
-const DB_NAME = "DEJApp";
-const DB_VERSION = 1;
-
-function openDB() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = (e) => {
-      const db = e.target.result;
-      if (!db.objectStoreNames.contains("drafts")) {
-        db.createObjectStore("drafts", { keyPath: "id" });
-      }
-      if (!db.objectStoreNames.contains("submissions")) {
-        db.createObjectStore("submissions", { keyPath: "id" });
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-async function saveDraft(type, data) {
-  try {
-    const db = await openDB();
-    const tx = db.transaction("drafts", "readwrite");
-    const store = tx.objectStore("drafts");
-    await store.put({ id: `${anonymousId}_${type}`, type, data, updatedAt: Date.now() });
-    await tx.complete;
-  } catch (e) {
-    console.warn("IndexedDB save failed:", e);
-  }
-}
-
-async function loadDraft(type) {
-  try {
-    const db = await openDB();
-    const tx = db.transaction("drafts", "readonly");
-    const store = tx.objectStore("drafts");
-    return new Promise((resolve) => {
-      const req = store.get(`${anonymousId}_${type}`);
-      req.onsuccess = () => resolve(req.result ? req.result.data : null);
-      req.onerror = () => resolve(null);
-    });
-  } catch (e) {
-    return null;
-  }
-}
-
-async function saveSubmissionOffline(submissionData) {
-  try {
-    const db = await openDB();
-    const tx = db.transaction("submissions", "readwrite");
-    const store = tx.objectStore("submissions");
-    await store.put({ id: anonymousId, ...submissionData, updatedAt: Date.now() });
-    await tx.complete;
-  } catch (e) {
-    console.warn("Offline submission save failed:", e);
-  }
-}
-
-// --- UI helpers ---
-function showSection(id) {
-  document.querySelectorAll(".section").forEach((s) => s.classList.add("hidden"));
-  document.getElementById(id).classList.remove("hidden");
-}
-
-function updateProgress() {
-  document.getElementById("progressReading").textContent = currentSubmission?.status === "dialogue" || currentSubmission?.status === "completed" ? "Done" : "Pending";
-  document.getElementById("progressDialogue").textContent = `${dialogueTurnCount}/4`;
-  document.getElementById("progressAnnotations").textContent = currentSubmission?.annotations ? JSON.parse(currentSubmission.annotations).length : 0;
-  document.getElementById("progressQuotes").textContent = currentSubmission?.quotes ? JSON.parse(currentSubmission.quotes).length : 0;
-  document.getElementById("progressConfidence").textContent = currentSubmission?.ai_confidence_score || "—";
-  document.getElementById("progressGrade").textContent = currentSubmission?.final_grade || "—";
-}
-
-// --- Load assignment ---
-async function loadAssignment() {
-  const urlParams = new URLSearchParams(window.location.search);
-  const assignmentId = parseInt(urlParams.get("id"));
-
-  if (!assignmentId) {
-    document.getElementById("textExcerpt").innerHTML = '<p class="empty">No assignment specified.</p>';
+  if (!studentToken || !anonymousId) {
+    clearAuth(true);
+    window.location.href = "index.html";
     return;
   }
 
-  try {
-    const res = await fetch(`${API_BASE}/api/student/assignments/${assignmentId}?anonymous_id=${encodeURIComponent(anonymousId)}`);
-    if (!res.ok) throw new Error("Failed to load assignment");
-    const data = await res.json();
-
-    currentAssignment = data.assignment;
-    currentSubmission = data.submission;
-    currentTextContent = currentAssignment.text_content;
-
-    document.getElementById("panelTitle").textContent = currentAssignment.title;
-    document.getElementById("textExcerpt").innerHTML = formatTextWithLineNumbers(currentTextContent);
-
-    // Setup text highlighting for quote capture
-    setupTextHighlighting();
-
-    // Restore saved journal entries
-    restoreJournalEntries();
-
-    // Update progress
-    if (currentSubmission) {
-      dialogueTurnCount = currentSubmission.dialogue_turns
-        ? JSON.parse(currentSubmission.dialogue_turns).filter(t => t.speaker === "student").length
-        : 0;
-      updateProgress();
-    }
-
-    // Determine which section to show
-    if (!currentSubmission || currentSubmission.status === "started") {
-      showSection("readingCheckSection");
-      document.getElementById("stepBadge").textContent = "Step 1: Reading Check";
-      renderReadingCheckQuestions(currentAssignment.reading_check_questions);
-    } else if (currentSubmission.status === "reading_check") {
-      showSection("socraticSection");
-      document.getElementById("stepBadge").textContent = "Step 2: Socratic Dialogue";
-      loadDialogue();
-    } else if (currentSubmission.status === "dialogue" || currentSubmission.status === "completed") {
-      showSection("socraticSection");
-      document.getElementById("stepBadge").textContent = "Step 2: Socratic Dialogue";
-      showSection("annotationSection");
-      loadDialogue();
-    }
-
-    // Always show annotation section once reading check is done
-    if (currentSubmission && currentSubmission.status !== "started") {
-      document.getElementById("annotationSection").classList.remove("hidden");
-    }
-
-  } catch (err) {
-    console.error(err);
-    document.getElementById("textExcerpt").innerHTML = '<p class="empty">Error loading assignment.</p>';
+  document.getElementById("anonIdDisplay").textContent = anonymousId;
+  if (className) {
+    document.getElementById("classNameDisplay").textContent = ` • ${className}`;
   }
-}
+  renderCompanionBadge(document.getElementById("companionBadge"), "Reader");
+  renderCompanionPicker(document.getElementById("companionMiniPicker"), () => {
+    renderCompanionBadge(document.getElementById("companionBadge"), "Reader");
+  });
+  renderLiteraryQuip(document.getElementById("literaryQuip"), 2);
 
-function formatTextWithLineNumbers(text) {
-  const lines = text.split("\n");
-  return lines.map((line, i) => `
-    <div class="text-line" data-line="${i + 1}">
-      <span class="line-number">${String(i + 1).padStart(2, "0")}</span>
-      <span class="line-content">${escapeHtml(line)}</span>
-    </div>
-  `).join("");
-}
+  document.getElementById("logoutBtn").addEventListener("click", () => {
+    clearAuth(true);
+    window.location.href = "index.html";
+  });
 
-function escapeHtml(text) {
-  const div = document.createElement("div");
-  div.textContent = text;
-  return div.innerHTML;
-}
+  const statusBanner = document.getElementById("studentStatus");
 
-// --- Text highlighting for quote capture ---
-function setupTextHighlighting() {
-  const excerpt = document.getElementById("textExcerpt");
-  let selection = window.getSelection();
+  function authHeaders() {
+    return { Authorization: `Bearer ${studentToken}` };
+  }
 
-  document.addEventListener("mouseup", () => {
-    const sel = window.getSelection().toString().trim();
-    if (sel && sel.length > 0) {
+  async function studentFetch(path, options) {
+    const opts = Object.assign({}, options);
+    opts.headers = Object.assign({}, authHeaders(), opts.headers || {});
+    const res = await fetch(`${API_BASE}${path}`, opts);
+
+    if (res.status === 401) {
+      clearAuth(true);
+      window.location.href = "index.html";
+      throw new Error("Session expired. Redirecting to login...");
+    }
+
+    const data = await safeJson(res);
+    if (!res.ok) {
+      const err = new Error(extractErrorMessage(data, `Request failed (${res.status})`));
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  // --- State ---
+  let currentAssignment = null;
+  let currentSubmission = null;
+  let dialogueTurns = [];
+  let savedAnnotations = [];
+  let savedQuotes = [];
+  let savedVoiceNotes = [];
+  let dialogueTurnCount = 0;
+  let selectedQuote = "";
+  let currentTextContent = "";
+  let mouseupBound = false;
+
+  // --- IndexedDB for local voice/draft convenience ---
+  const DB_NAME = "DEJApp";
+  const DB_VERSION = 1;
+
+  function openDB() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) return reject(new Error("IndexedDB unavailable"));
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains("drafts")) {
+          db.createObjectStore("drafts", { keyPath: "id" });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function saveDraft(type, data) {
+    try {
+      const db = await openDB();
+      const tx = db.transaction("drafts", "readwrite");
+      tx.objectStore("drafts").put({
+        id: `${anonymousId}_${currentAssignment ? currentAssignment.id : "general"}_${type}`,
+        type,
+        data,
+        updatedAt: Date.now(),
+      });
+    } catch (_) {
+      // Offline draft storage is best-effort
+    }
+  }
+
+  // --- Progress panel ---
+  function updateProgress() {
+    const status = currentSubmission ? currentSubmission.status : "started";
+    document.getElementById("progressReading").textContent =
+      status === "dialogue" || status === "completed" || status === "reading_check" ? "Done" : "Pending";
+    document.getElementById("progressDialogue").textContent = `${dialogueTurnCount}/4`;
+    document.getElementById("progressAnnotations").textContent = String(savedAnnotations.length);
+    document.getElementById("progressQuotes").textContent = String(savedQuotes.length);
+    document.getElementById("progressConfidence").textContent =
+      currentSubmission && currentSubmission.ai_confidence_score != null
+        ? `${currentSubmission.ai_confidence_score}/10`
+        : "—";
+    document.getElementById("progressGrade").textContent =
+      currentSubmission && currentSubmission.final_grade != null
+        ? `${currentSubmission.final_grade}/10`
+        : "—";
+
+    const badge = document.getElementById("stepBadge");
+    badge.className = `status-badge ${status || "started"}`;
+    if (status === "completed") {
+      badge.textContent = "Journal Completed";
+    } else if (status === "dialogue" || status === "reading_check") {
+      badge.textContent = "Step 2: Dialogue & Annotations";
+    } else {
+      badge.textContent = "Step 1: Reading Check";
+    }
+  }
+
+  function renderDisputeStatus() {
+    const box = document.getElementById("disputeStatusBox");
+    if (!currentSubmission || !currentSubmission.dispute_message) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    box.innerHTML = "";
+    box.appendChild(
+      el("div", {}, [
+        el("strong", { text: currentSubmission.dispute_resolved ? "Dispute Resolved" : "Dispute Pending" }),
+        el("p", { style: "margin-top:4px;", text: `You wrote: ${currentSubmission.dispute_message}` }),
+      ])
+    );
+    if (currentSubmission.dispute_teacher_response) {
+      box.appendChild(
+        el("p", {
+          class: "teacher-reply-note",
+          text: `Teacher reply: ${currentSubmission.dispute_teacher_response}`,
+        })
+      );
+    }
+  }
+
+  // --- Assignment Shelf (GET /api/student/assignments) ---
+  async function showAssignmentShelf() {
+    hideBanner(statusBanner);
+    document.getElementById("assignmentShelf").classList.remove("hidden");
+    document.getElementById("journalWorkspace").classList.add("hidden");
+    document.getElementById("backToShelfBtn").classList.add("hidden");
+    document.getElementById("downloadPdfBtn").classList.add("hidden");
+
+    const grid = document.getElementById("assignmentsGrid");
+    grid.innerHTML = "";
+
+    try {
+      const assignments = await studentFetch("/api/student/assignments");
+      const list = Array.isArray(assignments) ? assignments : [];
+
+      if (list.length === 0) {
+        grid.appendChild(
+          el("div", {
+            class: "empty-state",
+            text: "No active assignments in your class yet. Check back soon!",
+          })
+        );
+        return;
+      }
+
+      list.forEach((a) => {
+        const status = a.submission_status || "not_started";
+        const badgeClass = status === "completed" ? "completed" : status === "dialogue" ? "dialogue" : "started";
+        const label = a.submission_status ? statusLabel(a.submission_status) : "Not Started";
+        const gradeText = a.final_grade != null ? `Grade: ${a.final_grade}/10` : a.ai_confidence_score != null ? `Check: ${a.ai_confidence_score}/10` : "Ready to begin";
+
+        const openBtn = el("button", {
+          type: "button",
+          class: "btn-small primary",
+          text: status === "completed" ? "Review Journal" : a.submission_status ? "Continue" : "Open Passage",
+          onClick: () => {
+            window.location.href = `student.html?id=${encodeURIComponent(a.id)}`;
+          },
+        });
+
+        grid.appendChild(
+          el("article", { class: "assignment-card" }, [
+            el("div", { style: "display:flex; justify-content:space-between; align-items:flex-start; gap:8px;" }, [
+              el("h3", { text: a.title }),
+              el("span", { class: `status-badge ${badgeClass}`, text: label }),
+            ]),
+            el("p", {
+              class: "assignment-card-meta",
+              text: `${a.text_title || "Passage"}${a.text_author ? ` by ${a.text_author}` : ""}`,
+            }),
+            el("p", { class: "assignment-card-meta" }, [
+              "Unit: ",
+              el("code", { text: a.unit_id || "—" }),
+            ]),
+            el("div", { class: "assignment-card-footer" }, [
+              el("span", { class: "small", style: "margin:0; font-weight:600;", text: gradeText }),
+              openBtn,
+            ]),
+          ])
+        );
+      });
+    } catch (err) {
+      grid.appendChild(el("div", { class: "status error", text: err.message || "Could not load assignments." }));
+    }
+  }
+
+  document.getElementById("backToShelfBtn").addEventListener("click", () => {
+    window.location.href = "student.html";
+  });
+
+  // --- Safe text excerpt renderer (NO innerHTML) ---
+  function renderExcerpt(text, highlightPhrase) {
+    const excerptEl = document.getElementById("textExcerpt");
+    excerptEl.innerHTML = "";
+    const content = String(text || "");
+    if (!content.trim()) {
+      excerptEl.appendChild(el("p", { class: "empty", text: "No passage text provided." }));
+      return;
+    }
+
+    const needle = highlightPhrase && highlightPhrase.length > 0 ? highlightPhrase : "";
+    let highlightedOnce = false;
+
+    content.split("\n").forEach((line, idx) => {
+      const contentSpan = el("span", { class: "line-content" });
+      if (needle && !highlightedOnce) {
+        const pos = line.indexOf(needle);
+        if (pos >= 0) {
+          highlightedOnce = true;
+          contentSpan.appendChild(document.createTextNode(line.slice(0, pos)));
+          contentSpan.appendChild(el("mark", { class: "highlighted", text: line.slice(pos, pos + needle.length) }));
+          contentSpan.appendChild(document.createTextNode(line.slice(pos + needle.length)));
+        } else {
+          contentSpan.textContent = line;
+        }
+      } else {
+        contentSpan.textContent = line;
+      }
+
+      excerptEl.appendChild(
+        el("div", { class: "text-line", dataset: { line: idx + 1 } }, [
+          el("span", { class: "line-number", text: String(idx + 1).padStart(2, "0") }),
+          contentSpan,
+        ])
+      );
+    });
+  }
+
+  // --- Highlight capture (bound ONCE, zero recursive listeners, zero innerHTML) ---
+  function bindTextHighlighting() {
+    if (mouseupBound) return;
+    mouseupBound = true;
+    const excerptEl = document.getElementById("textExcerpt");
+    excerptEl.addEventListener("mouseup", () => {
+      const selObj = window.getSelection();
+      if (!selObj) return;
+      const sel = selObj.toString().trim();
+      if (!sel || sel.length > 600) return;
       selectedQuote = sel;
       document.getElementById("quoteText").value = sel;
-      // Highlight visually
-      highlightSelection(sel);
+      renderExcerpt(currentTextContent, sel);
+    });
+  }
+
+  // --- Load active assignment ---
+  async function loadAssignment(assignmentId) {
+    hideBanner(statusBanner);
+    document.getElementById("assignmentShelf").classList.add("hidden");
+    document.getElementById("journalWorkspace").classList.remove("hidden");
+    document.getElementById("backToShelfBtn").classList.remove("hidden");
+    document.getElementById("downloadPdfBtn").classList.remove("hidden");
+
+    try {
+      const data = await studentFetch(
+        `/api/student/assignments/${encodeURIComponent(assignmentId)}`
+      );
+
+      currentAssignment = data.assignment;
+      currentSubmission = data.submission || null;
+
+      // Ensure a submission exists by calling POST /start if id is null
+      if (!currentSubmission || currentSubmission.id === null || currentSubmission.id === undefined) {
+        const started = await studentFetch(
+          `/api/student/assignments/${encodeURIComponent(assignmentId)}/start`,
+          { method: "POST" }
+        );
+        currentSubmission = Object.assign({}, currentSubmission, {
+          id: started.submission_id || started.id,
+          status: started.status || "started",
+        });
+      }
+
+      currentTextContent = currentAssignment.text_content || "";
+      document.getElementById("panelTitle").textContent = currentAssignment.title || "Reading";
+      const metaParts = [];
+      if (currentAssignment.text_title) metaParts.push(currentAssignment.text_title);
+      if (currentAssignment.text_author) metaParts.push(`by ${currentAssignment.text_author}`);
+      document.getElementById("readingMeta").textContent = metaParts.join(" ");
+
+      renderExcerpt(currentTextContent, "");
+      bindTextHighlighting();
+
+      // Already-parsed arrays from backend (defensively handled via safeParseArray)
+      dialogueTurns = safeParseArray(currentSubmission.dialogue_turns);
+      savedAnnotations = safeParseArray(currentSubmission.annotations);
+      savedQuotes = safeParseArray(currentSubmission.quotes);
+      dialogueTurnCount = dialogueTurns.filter((t) => t && t.speaker === "student").length;
+
+      renderJournalEntries();
+      renderDisputeStatus();
+      updateProgress();
+      applyWorkflowVisibility();
+    } catch (err) {
+      if (err.status === 403 || err.status === 404) {
+        showBanner(statusBanner, err.message, "error");
+        document.getElementById("journalWorkspace").classList.add("hidden");
+        document.getElementById("assignmentShelf").classList.remove("hidden");
+        await showAssignmentShelf();
+        showBanner(statusBanner, err.message, "error");
+      } else {
+        showBanner(statusBanner, err.message || "Error loading assignment.", "error");
+      }
     }
-  });
-}
-
-function highlightSelection(text) {
-  // Simple highlight: wrap matching text in excerpt
-  const content = document.getElementById("textExcerpt");
-  const html = content.innerHTML;
-  const escaped = escapeHtml(text);
-  const highlighted = `<span class="highlighted" style="background:#fef3c7">${escaped}</span>`;
-  content.innerHTML = html.replace(escaped, highlighted);
-  // Re-setup highlighting after DOM change
-  setupTextHighlighting();
-}
-
-function renderReadingCheckQuestions(questions) {
-  const container = document.getElementById("readingCheckQuestions");
-  container.innerHTML = questions.map((q, i) => `
-    <div class="form-group">
-      <label>Q${i + 1}: ${q.question}</label>
-      <textarea id="rcAnswer_${i}" rows="3" placeholder="Your answer..."></textarea>
-    </div>
-  `).join("");
-}
-
-// --- Submit reading check ---
-document.getElementById("submitReadingCheck").addEventListener("click", async () => {
-  const questions = currentAssignment.reading_check_questions;
-  const answers = questions.map((q, i) => ({
-    question: q.question,
-    answer: document.getElementById(`rcAnswer_${i}`).value,
-  }));
-
-  // Save draft locally first
-  await saveDraft("reading_check", { answers });
-
-  try {
-    const formData = new FormData();
-    formData.append("anonymous_id", anonymousId);
-    formData.append("answers", JSON.stringify(answers));
-
-    const res = await fetch(`${API_BASE}/api/student/submissions/${currentSubmission.id}/reading-check`, {
-      method: "POST",
-      body: formData,
-    });
-
-    if (!res.ok) throw new Error("Failed to submit reading check");
-
-    const data = await res.json();
-    currentSubmission.ai_confidence_score = data.confidence_score;
-    currentSubmission.status = "dialogue";
-    updateProgress();
-
-    showSection("socraticSection");
-    document.getElementById("stepBadge").textContent = "Step 2: Socratic Dialogue";
-    document.getElementById("annotationSection").classList.remove("hidden");
-
-    // Start dialogue with first AI question
-    startDialogue();
-
-  } catch (err) {
-    // Save offline and retry later
-    await saveSubmissionOffline({
-      status: "reading_check",
-      reading_check_answers: JSON.stringify(answers),
-    });
-    alert("Saved locally. Will sync when back online. " + err.message);
   }
-});
 
-// --- Socratic Dialogue ---
-async function startDialogue() {
-  const aiQuestions = JSON.parse(currentAssignment.socratic_questions || "[]");
-  if (aiQuestions.length === 0) return;
+  function applyWorkflowVisibility() {
+    const status = currentSubmission ? currentSubmission.status : "started";
+    const rcSection = document.getElementById("readingCheckSection");
+    const socraticSection = document.getElementById("socraticSection");
+    const annotationSection = document.getElementById("annotationSection");
 
-  const firstQuestion = aiQuestions[0].question;
-  displayAIFeedback(firstQuestion);
-
-  // Save AI question as first turn
-  const turn = {
-    speaker: "ai",
-    question: firstQuestion,
-    timestamp: Date.now(),
-  };
-  await saveDialogueTurnLocal(turn);
-}
-
-async function loadDialogue() {
-  if (!currentSubmission || !currentSubmission.dialogue_turns) return;
-  const turns = JSON.parse(currentSubmission.dialogue_turns);
-  const container = document.getElementById("dialogueContainer");
-  container.innerHTML = "";
-
-  turns.forEach((turn) => {
-    const el = document.createElement("div");
-    el.className = `dialogue-turn ${turn.speaker}`;
-    el.innerHTML = `<div class="speaker">${turn.speaker === "ai" ? "AI" : "You"}</div><div>${escapeHtml(turn.question || turn.response || "")}</div>`;
-    container.appendChild(el);
-  });
-
-  dialogueTurnCount = turns.filter(t => t.speaker === "student").length;
-  document.getElementById("progressDialogue").textContent = `${dialogueTurnCount}/4`;
-
-  if (dialogueTurnCount >= 4) {
-    document.getElementById("studentDialogueResponse").disabled = true;
-    document.getElementById("sendDialogueTurn").disabled = true;
-    document.getElementById("sendDialogueTurn").textContent = "Dialogue Complete";
-    document.getElementById("aiQuestionDisplay").innerHTML = '<div class="ai-question-box">Dialogue complete. You can now finalize your journal.</div>';
-  }
-}
-
-function displayAIFeedback(text) {
-  const container = document.getElementById("aiQuestionDisplay");
-  container.innerHTML = `<div class="ai-question-box"><div class="speaker">AI</div><div>${escapeHtml(text)}</div></div>`;
-}
-
-document.getElementById("sendDialogueTurn").addEventListener("click", async () => {
-  const response = document.getElementById("studentDialogueResponse").value.trim();
-  if (!response) return;
-
-  const btn = document.getElementById("sendDialogueTurn");
-  btn.disabled = true;
-  btn.textContent = "Sending...";
-
-  // Save student turn locally first
-  const studentTurn = {
-    speaker: "student",
-    response: response,
-    timestamp: Date.now(),
-  };
-  await saveDialogueTurnLocal(studentTurn);
-
-  // Add to UI immediately
-  const container = document.getElementById("dialogueContainer");
-  const el = document.createElement("div");
-  el.className = "dialogue-turn student";
-  el.innerHTML = `<div class="speaker">You</div><div>${escapeHtml(response)}</div>`;
-  container.appendChild(el);
-  document.getElementById("studentDialogueResponse").value = "";
-
-  dialogueTurnCount++;
-  document.getElementById("progressDialogue").textContent = `${dialogueTurnCount}/4`;
-
-  try {
-    const formData = new FormData();
-    formData.append("anonymous_id", anonymousId);
-    formData.append("turn", JSON.stringify(studentTurn));
-
-    const res = await fetch(`${API_BASE}/api/student/submissions/${currentSubmission.id}/dialogue`, {
-      method: "POST",
-      body: formData,
-    });
-
-    if (!res.ok) throw new Error("Failed to send turn");
-
-    const data = await res.json();
-
-    // Get AI follow-up question
-    if (dialogueTurnCount < 4) {
-      const aiResponse = await getAIFollowUp(response);
-      const aiTurn = {
-        speaker: "ai",
-        question: aiResponse,
-        timestamp: Date.now(),
-      };
-      await saveDialogueTurnLocal(aiTurn);
-
-      const aiEl = document.createElement("div");
-      aiEl.className = "dialogue-turn ai";
-      aiEl.innerHTML = `<div class="speaker">AI</div><div>${escapeHtml(aiResponse)}</div>`;
-      container.appendChild(aiEl);
-      displayAIFeedback(aiResponse);
+    if (!status || status === "started") {
+      rcSection.classList.remove("hidden");
+      socraticSection.classList.add("hidden");
+      annotationSection.classList.add("hidden");
+      renderReadingCheckQuestions(safeParseArray(currentAssignment.reading_check_questions));
     } else {
-      document.getElementById("aiQuestionDisplay").innerHTML = '<div class="ai-question-box">Dialogue complete — 4 turns reached.</div>';
+      // Once reading check is done (dialogue or completed), show BOTH dialogue AND annotations!
+      rcSection.classList.add("hidden");
+      socraticSection.classList.remove("hidden");
+      annotationSection.classList.remove("hidden");
+      renderDialogue();
+    }
+  }
+
+  function renderReadingCheckQuestions(questions) {
+    const container = document.getElementById("readingCheckQuestions");
+    container.innerHTML = "";
+    if (questions.length === 0) {
+      container.appendChild(el("p", { class: "small", text: "No reading-check questions configured — click submit to begin dialogue." }));
+      return;
     }
 
-    updateProgress();
+    questions.forEach((q, i) => {
+      const qText = typeof q === "string" ? q : (q && q.question) || `Question ${i + 1}`;
+      container.appendChild(
+        el("div", { class: "form-group" }, [
+          el("label", { for: `rcAnswer_${i}`, text: `Q${i + 1}: ${qText}` }),
+          el("textarea", {
+            id: `rcAnswer_${i}`,
+            rows: 3,
+            maxlength: 1500,
+            placeholder: "Write a brief answer citing what happens in the passage...",
+          }),
+        ])
+      );
+    });
+  }
 
-    if (dialogueTurnCount >= 4) {
+  // --- Submit reading check ---
+  document.getElementById("submitReadingCheck").addEventListener("click", async () => {
+    const questions = safeParseArray(currentAssignment && currentAssignment.reading_check_questions);
+    const answers = questions.map((q, i) => {
+      const input = document.getElementById(`rcAnswer_${i}`);
+      return {
+        question: typeof q === "string" ? q : (q && q.question) || "",
+        answer: input ? input.value.trim() : "",
+      };
+    });
+
+    if (questions.length > 0 && answers.some((a) => !a.answer)) {
+      toast("Please answer each reading-check question before submitting.", "error");
+      return;
+    }
+
+    await saveDraft("reading_check", { answers });
+
+    const btn = document.getElementById("submitReadingCheck");
+    setButtonBusy(btn, true, "Evaluating...");
+
+    try {
+      const formData = new FormData();
+      formData.append("answers", JSON.stringify(answers));
+
+      const data = await studentFetch(
+        `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/reading-check`,
+        { method: "POST", body: formData }
+      );
+
+      currentSubmission.ai_confidence_score = data.confidence_score;
+      currentSubmission.status = data.status || "dialogue";
+
+      const fb = document.getElementById("readingCheckFeedback");
+      const weakPoints = safeParseArray(data.weak_points);
+      if (weakPoints.length > 0) {
+        fb.className = "weak-points-box";
+        fb.innerHTML = "";
+        fb.appendChild(el("strong", { text: "Keep an eye on these details as you discuss:" }));
+        const ul = el("ul");
+        weakPoints.forEach((wp) => ul.appendChild(el("li", { text: String(wp) })));
+        fb.appendChild(ul);
+      }
+
+      updateProgress();
+      applyWorkflowVisibility();
+      toast(`Reading check complete! AI confidence: ${data.confidence_score ?? "—"}/10`, "success");
+    } catch (err) {
+      toast(err.message || "Failed to submit reading check.", "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- Socratic Dialogue (server owns AI turns & turn counts) ---
+  function getOpeningPrompt() {
+    const qs = safeParseArray(currentAssignment && currentAssignment.socratic_questions);
+    if (qs.length === 0) {
+      return "What passage detail stands out to you most, and what does it reveal about the author's tone or theme?";
+    }
+    const first = qs[0];
+    return typeof first === "string" ? first : (first && first.question) || "What stands out to you most in this passage?";
+  }
+
+  function renderDialogue() {
+    const container = document.getElementById("dialogueContainer");
+    const promptBox = document.getElementById("aiQuestionDisplay");
+    const input = document.getElementById("studentDialogueResponse");
+    const btn = document.getElementById("sendDialogueTurn");
+
+    container.innerHTML = "";
+    promptBox.innerHTML = "";
+
+    dialogueTurns.forEach((turn) => {
+      if (!turn) return;
+      const isAi = turn.speaker === "ai";
+      const bodyText = turn.question || turn.response || turn.text || "";
+      container.appendChild(
+        el("div", { class: `dialogue-turn ${isAi ? "ai" : "student"}` }, [
+          el("div", { class: "speaker", text: isAi ? "Socratic Companion" : "You" }),
+          el("div", { text: bodyText }),
+        ])
+      );
+    });
+
+    dialogueTurnCount = dialogueTurns.filter((t) => t && t.speaker === "student").length;
+    document.getElementById("progressDialogue").textContent = `${dialogueTurnCount}/4`;
+
+    const isCompleted = currentSubmission.status === "completed" || dialogueTurnCount >= 4;
+    if (isCompleted) {
+      input.disabled = true;
       btn.disabled = true;
       btn.textContent = "Dialogue Complete";
-      document.getElementById("studentDialogueResponse").disabled = true;
+      promptBox.appendChild(
+        el("div", { class: "ai-question-box" }, [
+          el("div", { class: "speaker", text: "Dialogue Complete" }),
+          el("div", { text: "All 4 turns complete! Keep annotating below, then export your PDF journal." }),
+        ])
+      );
     } else {
+      input.disabled = false;
       btn.disabled = false;
       btn.textContent = "Send Response";
+      const lastTurn = dialogueTurns[dialogueTurns.length - 1];
+      const nextPrompt = lastTurn && lastTurn.speaker === "ai" && (lastTurn.question || lastTurn.response)
+        ? (lastTurn.question || lastTurn.response)
+        : getOpeningPrompt();
+      if (!(lastTurn && lastTurn.speaker === "ai")) {
+        promptBox.appendChild(
+          el("div", { class: "ai-question-box" }, [
+            el("div", { class: "speaker", text: "Socratic Companion" }),
+            el("div", { text: nextPrompt }),
+          ])
+        );
+      }
+    }
+  }
+
+  document.getElementById("sendDialogueTurn").addEventListener("click", async () => {
+    const input = document.getElementById("studentDialogueResponse");
+    const response = input.value.trim();
+    if (!response) {
+      toast("Type your response before sending.", "error");
+      input.focus();
+      return;
     }
 
-  } catch (err) {
-    await saveSubmissionOffline({
-      status: "dialogue",
-      dialogue_turns: JSON.stringify([
-        ...(JSON.parse(currentSubmission.dialogue_turns || "[]")),
-        studentTurn,
-      ]),
+    const btn = document.getElementById("sendDialogueTurn");
+    setButtonBusy(btn, true, "Thinking...");
+
+    try {
+      const formData = new FormData();
+      formData.append("turn", JSON.stringify({ response }));
+
+      const data = await studentFetch(
+        `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/dialogue`,
+        { method: "POST", body: formData }
+      );
+
+      // Update local state strictly from server response (single POST!)
+      dialogueTurns.push({ speaker: "student", response, timestamp: Date.now() });
+      if (data.ai_reply) {
+        dialogueTurns.push({ speaker: "ai", question: data.ai_reply, timestamp: Date.now() });
+      }
+      currentSubmission.status = data.status || currentSubmission.status;
+      if (data.final_grade != null) {
+        currentSubmission.final_grade = data.final_grade;
+      }
+      dialogueTurnCount = typeof data.turn_count === "number"
+        ? data.turn_count
+        : dialogueTurns.filter((t) => t.speaker === "student").length;
+
+      input.value = "";
+      renderDialogue();
+      updateProgress();
+
+      if (currentSubmission.status === "completed") {
+        toast(`Journal completed! Final grade: ${currentSubmission.final_grade ?? "—"}/10`, "success");
+      }
+    } catch (err) {
+      toast(err.message || "Could not send dialogue turn.", "error");
+    } finally {
+      if (currentSubmission && currentSubmission.status !== "completed" && dialogueTurnCount < 4) {
+        setButtonBusy(btn, false);
+        btn.textContent = "Send Response";
+      } else {
+        btn.disabled = true;
+        btn.removeAttribute("aria-busy");
+        btn.textContent = "Dialogue Complete";
+      }
+    }
+  });
+
+  // --- Clear selected quote ---
+  document.getElementById("clearQuoteBtn").addEventListener("click", () => {
+    selectedQuote = "";
+    document.getElementById("quoteText").value = "";
+    renderExcerpt(currentTextContent, "");
+  });
+
+  // --- Annotation + Quote ---
+  document.getElementById("saveAnnotation").addEventListener("click", async () => {
+    const annotationText = document.getElementById("annotationText").value.trim();
+    const pageNum = document.getElementById("quotePage").value.trim();
+
+    if (!annotationText && !selectedQuote) {
+      toast("Please write an annotation or highlight a quote first.", "error");
+      return;
+    }
+
+    const btn = document.getElementById("saveAnnotation");
+    setButtonBusy(btn, true, "Saving...");
+
+    try {
+      if (annotationText || selectedQuote) {
+        const entry = {
+          type: "annotation",
+          annotation: annotationText,
+          quote: selectedQuote,
+          page: pageNum,
+          timestamp: Date.now(),
+        };
+        const formData = new FormData();
+        formData.append("annotation", JSON.stringify(entry));
+        await studentFetch(
+          `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/annotation`,
+          { method: "POST", body: formData }
+        );
+        savedAnnotations.push(entry);
+      }
+
+      if (selectedQuote) {
+        const quoteEntry = {
+          type: "quote",
+          quote: selectedQuote,
+          page: pageNum,
+          author: (currentAssignment && currentAssignment.text_author) || "",
+          timestamp: Date.now(),
+        };
+        const qForm = new FormData();
+        qForm.append("quote", JSON.stringify(quoteEntry));
+        await studentFetch(
+          `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/quote`,
+          { method: "POST", body: qForm }
+        );
+        savedQuotes.push(quoteEntry);
+      }
+
+      document.getElementById("annotationText").value = "";
+      document.getElementById("quoteText").value = "";
+      document.getElementById("quotePage").value = "";
+      selectedQuote = "";
+      renderExcerpt(currentTextContent, "");
+      renderJournalEntries();
+      updateProgress();
+      toast("Saved to your double-entry journal!", "success");
+    } catch (err) {
+      toast(err.message || "Could not save entry.", "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  function renderJournalEntries() {
+    const container = document.getElementById("journalEntries");
+    container.innerHTML = "";
+
+    const combined = [
+      ...savedAnnotations.map((a) => Object.assign({}, a, { type: "annotation" })),
+      ...savedQuotes.map((q) => Object.assign({}, q, { type: "quote" })),
+      ...savedVoiceNotes.map((v) => Object.assign({}, v, { type: "voice" })),
+    ].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
+    if (combined.length === 0) {
+      container.appendChild(
+        el("div", { class: "empty-state", text: "No entries saved yet — capture a quote or thought above!" })
+      );
+      return;
+    }
+
+    combined.forEach((entry) => {
+      const cardClass = entry.type === "quote"
+        ? "journal-entry entry-quote"
+        : entry.type === "voice"
+          ? "journal-entry entry-voice"
+          : "journal-entry";
+      const label = entry.type === "quote" ? "Quote" : entry.type === "voice" ? "Voice Note (local)" : "Annotation";
+
+      const children = [el("div", { class: "entry-type", text: label })];
+      if (entry.quote) {
+        children.push(el("div", {}, [el("strong", { text: "Quote: " }), `“${entry.quote}”`]));
+      }
+      if (entry.page) {
+        children.push(el("div", {}, [el("strong", { text: "Page / Line: " }), String(entry.page)]));
+      }
+      if (entry.annotation) {
+        children.push(el("div", {}, [el("strong", { text: "Thoughts: " }), String(entry.annotation)]));
+      }
+      if (entry.type === "voice" && entry.audioUrl) {
+        children.push(el("audio", { controls: true, src: entry.audioUrl }));
+      }
+
+      container.appendChild(el("div", { class: cardClass }, children));
     });
-    alert("Saved locally. Will sync when back online.");
-    btn.disabled = false;
-    btn.textContent = "Send Response";
-  }
-});
-
-async function getAIFollowUp(studentResponse) {
-  const lastQuestion = document.querySelector(".ai-question-box").textContent;
-  const prompt = `The student answered: "${studentResponse}". 
-The previous AI question was: "${lastQuestion}".
-Ask ONE follow-up Socratic question that helps them think deeper. Do not give answers. Do not summarize. Only ask a question.`;
-  try {
-    return await getAIFallbackResponse(prompt);
-  } catch (e) {
-    return "What evidence from the text supports your thinking?";
-  }
-}
-
-// Fallback AI call directly (if backend AI is down)
-async function getAIFallbackResponse(prompt) {
-  // Try backend first
-  try {
-    const res = await fetch(`${API_BASE}/api/teacher/texts/0/generate-questions`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${localStorage.getItem("token") || ""}` },
-    });
-  } catch (e) {
-    // ignore
-  }
-  // Return a generic Socratic question
-  return "What does this suggest about the character's motivations?";
-}
-
-async function saveDialogueTurnLocal(turn) {
-  const turns = currentSubmission?.dialogue_turns ? JSON.parse(currentSubmission.dialogue_turns) : [];
-  turns.push(turn);
-  try {
-    const formData = new FormData();
-    formData.append("anonymous_id", anonymousId);
-    formData.append("turn", JSON.stringify(turn));
-    await fetch(`${API_BASE}/api/student/submissions/${currentSubmission.id}/dialogue`, {
-      method: "POST",
-      body: formData,
-    });
-  } catch (e) {
-    await saveDraft("dialogue_turns", turns);
-  }
-}
-
-// --- Annotation + Quote ---
-document.getElementById("saveAnnotation").addEventListener("click", async () => {
-  const annotationText = document.getElementById("annotationText").value.trim();
-  const pageNum = document.getElementById("quotePage").value.trim();
-
-  if (!annotationText && !selectedQuote) {
-    alert("Please add an annotation or select a quote first.");
-    return;
   }
 
-  const entry = {
-    type: "annotation",
-    annotation: annotationText,
-    quote: selectedQuote,
-    page: pageNum,
-    timestamp: Date.now(),
-  };
+  // --- Voice Recording ---
+  let mediaRecorder = null;
+  let audioChunks = [];
+  let isRecording = false;
+  const voiceBtn = document.getElementById("voiceBtn");
+  const voiceStatus = document.getElementById("voiceStatus");
 
-  // Save to backend
-  try {
-    const formData = new FormData();
-    formData.append("anonymous_id", anonymousId);
-    formData.append("annotation", JSON.stringify(entry));
-    await fetch(`${API_BASE}/api/student/submissions/${currentSubmission.id}/annotation`, {
-      method: "POST",
-      body: formData,
-    });
+  voiceBtn.addEventListener("click", async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      voiceStatus.textContent = "Microphone recording isn't supported in this browser.";
+      return;
+    }
 
-    // Also save quote separately if there is one
-    if (selectedQuote) {
-      const quoteEntry = {
-        type: "quote",
-        quote: selectedQuote,
-        page: pageNum,
-        author: currentAssignment.text_author || "",
-        timestamp: Date.now(),
-      };
-      const qForm = new FormData();
-      qForm.append("anonymous_id", anonymousId);
-      qForm.append("quote", JSON.stringify(quoteEntry));
-      await fetch(`${API_BASE}/api/student/submissions/${currentSubmission.id}/quote`, {
-        method: "POST",
-        body: qForm,
+    if (!isRecording) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(stream);
+        audioChunks = [];
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) audioChunks.push(e.data);
+        };
+        mediaRecorder.onstop = async () => {
+          const mime = (mediaRecorder && mediaRecorder.mimeType) || "audio/webm";
+          const audioBlob = new Blob(audioChunks, { type: mime });
+          const audioUrl = URL.createObjectURL(audioBlob);
+          const entry = { type: "voice", audioUrl, timestamp: Date.now() };
+          savedVoiceNotes.push(entry);
+          await saveDraft("voice_annotation", { timestamp: entry.timestamp });
+          renderJournalEntries();
+          voiceStatus.textContent = "Voice note saved locally for this session.";
+          stream.getTracks().forEach((t) => t.stop());
+        };
+
+        mediaRecorder.start();
+        isRecording = true;
+        voiceBtn.classList.add("recording");
+        voiceBtn.textContent = "Stop Recording";
+        voiceStatus.textContent = "Recording...";
+      } catch (_) {
+        voiceStatus.textContent = "Microphone access denied.";
+      }
+    } else {
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+      }
+      isRecording = false;
+      voiceBtn.classList.remove("recording");
+      voiceBtn.textContent = "Record Voice Note";
+      voiceStatus.textContent = "Processing recording...";
+    }
+  });
+
+  // --- Dispute ---
+  document.getElementById("submitDispute").addEventListener("click", async () => {
+    const input = document.getElementById("disputeMessage");
+    const message = input.value.trim();
+    if (!message) {
+      toast("Please write a short note explaining your dispute.", "error");
+      input.focus();
+      return;
+    }
+
+    const btn = document.getElementById("submitDispute");
+    setButtonBusy(btn, true, "Sending...");
+
+    try {
+      const formData = new FormData();
+      formData.append("message", message);
+      await studentFetch(
+        `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/dispute`,
+        { method: "POST", body: formData }
+      );
+      currentSubmission.dispute_message = message;
+      currentSubmission.dispute_resolved = false;
+      input.value = "";
+      renderDisputeStatus();
+      toast("Dispute sent to your teacher.", "success");
+    } catch (err) {
+      toast(err.message || "Could not submit dispute.", "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- PDF Export ---
+  document.getElementById("downloadPdfBtn").addEventListener("click", () => {
+    if (!window.jspdf || !window.jspdf.jsPDF) {
+      toast("PDF library is still loading — try again in a second.", "error");
+      return;
+    }
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF();
+
+    doc.setFont("times", "bold");
+    doc.setFontSize(20);
+    doc.text("Double-Entry Journal", 20, 22);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(11);
+    doc.text(`Student ID: ${anonymousId}`, 20, 32);
+    doc.text(`Assignment: ${(currentAssignment && currentAssignment.title) || "—"}`, 20, 39);
+    doc.text(
+      `Text: ${(currentAssignment && currentAssignment.text_title) || "—"}` +
+        (currentAssignment && currentAssignment.text_author ? ` by ${currentAssignment.text_author}` : ""),
+      20,
+      46
+    );
+    if (currentSubmission && currentSubmission.final_grade != null) {
+      doc.text(`Final Grade: ${currentSubmission.final_grade}/10`, 20, 53);
+    }
+
+    const leftColX = 20;
+    const rightColX = 110;
+    let y = 66;
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(12);
+    doc.text("Quotes from the Text", leftColX, y);
+    doc.text("Annotations / Analysis", rightColX, y);
+    y += 4;
+    doc.setLineWidth(0.5);
+    doc.line(leftColX, y, rightColX - 8, y);
+    doc.line(rightColX, y, 195, y);
+    y += 9;
+
+    const entries = [
+      ...savedQuotes.map((q) => Object.assign({}, q, { type: "quote" })),
+      ...savedAnnotations.map((a) => Object.assign({}, a, { type: "annotation" })),
+    ].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
+
+    if (entries.length === 0) {
+      doc.text("No quotes or annotations recorded yet.", leftColX, y);
+    } else {
+      entries.forEach((entry) => {
+        const isQuote = entry.type === "quote";
+        const colX = isQuote ? leftColX : rightColX;
+        const raw = isQuote ? `"${entry.quote || ""}"` : (entry.annotation || (entry.quote ? `On: "${entry.quote}"` : ""));
+        if (!raw) return;
+        const pageInfo = entry.page ? ` (${entry.page})` : "";
+        const lines = doc.splitTextToSize(raw + pageInfo, 82);
+        const needed = lines.length * 5.5 + 6;
+        if (y + needed > 280) {
+          doc.addPage();
+          y = 22;
+        }
+        doc.text(lines, colX, y);
+        y += needed;
       });
     }
 
-  } catch (err) {
-    await saveDraft("annotation", entry);
-    alert("Saved locally.");
-  }
-
-  // Add to journal display
-  addJournalEntry(entry);
-  document.getElementById("annotationText").value = "";
-  document.getElementById("quoteText").value = "";
-  document.getElementById("quotePage").value = "";
-  selectedQuote = "";
-
-  updateProgress();
-});
-
-function addJournalEntry(entry) {
-  const container = document.getElementById("journalEntries");
-  const el = document.createElement("div");
-  el.className = "journal-entry";
-  let html = `<div class="entry-type">${entry.type === "quote" ? "Quote" : "Annotation"}</div>`;
-  if (entry.quote) html += `<div><strong>Quote:</strong> "${escapeHtml(entry.quote)}"</div>`;
-  if (entry.page) html += `<div><strong>Page:</strong> ${escapeHtml(entry.page)}</div>`;
-  if (entry.annotation) html += `<div><strong>Thoughts:</strong> ${escapeHtml(entry.annotation)}</div>`;
-  el.innerHTML = html;
-  container.insertBefore(el, container.firstChild);
-}
-
-function restoreJournalEntries() {
-  if (!currentSubmission) return;
-  const container = document.getElementById("journalEntries");
-
-  if (currentSubmission.annotations) {
-    const annotations = JSON.parse(currentSubmission.annotations);
-    annotations.forEach(addJournalEntry);
-  }
-  if (currentSubmission.quotes) {
-    const quotes = JSON.parse(currentSubmission.quotes);
-    quotes.forEach((q) => {
-      addJournalEntry({ ...q, type: "quote" });
-    });
-  }
-}
-
-// --- Voice recording (Web Speech API) ---
-let mediaRecorder = null;
-let audioChunks = [];
-let isRecording = false;
-
-const voiceBtn = document.getElementById("voiceBtn");
-const voiceStatus = document.getElementById("voiceStatus");
-
-voiceBtn.addEventListener("click", async () => {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    voiceStatus.textContent = "Microphone not supported in this browser.";
-    return;
-  }
-
-  if (!isRecording) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaRecorder = new MediaRecorder(stream);
-      audioChunks = [];
-
-      mediaRecorder.ondataavailable = (e) => audioChunks.push(e.data);
-      mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunks, { type: "audio/wav" });
-        const audioUrl = URL.createObjectURL(audioBlob);
-        voiceStatus.textContent = "Recording saved locally.";
-
-        // Save voice annotation metadata
-        const entry = {
-          type: "voice",
-          audioUrl,
-          timestamp: Date.now(),
-        };
-        await saveDraft("voice_annotation", entry);
-        addJournalEntry(entry);
-        updateProgress();
-
-        stream.getTracks().forEach((t) => t.stop());
-      };
-
-      mediaRecorder.start();
-      isRecording = true;
-      voiceBtn.classList.add("recording");
-      voiceBtn.textContent = "⏹ Stop Recording";
-      voiceStatus.textContent = "Recording...";
-    } catch (err) {
-      voiceStatus.textContent = "Microphone access denied.";
-    }
-  } else {
-    mediaRecorder.stop();
-    isRecording = false;
-    voiceBtn.classList.remove("recording");
-    voiceBtn.textContent = "🎤 Record Voice Note";
-    voiceStatus.textContent = "Recording stopped.";
-  }
-});
-
-// --- Dispute ---
-document.getElementById("submitDispute").addEventListener("click", async () => {
-  const message = document.getElementById("disputeMessage").value.trim();
-  if (!message) return;
-
-  try {
-    const formData = new FormData();
-    formData.append("anonymous_id", anonymousId);
-    formData.append("message", message);
-    const res = await fetch(`${API_BASE}/api/student/submissions/${currentSubmission.id}/dispute`, {
-      method: "POST",
-      body: formData,
-    });
-    if (!res.ok) throw new Error("Failed to submit dispute");
-    document.getElementById("disputeMessage").value = "";
-    alert("Dispute sent to your teacher.");
-  } catch (err) {
-    await saveDraft("dispute", { message });
-    alert("Saved locally. Will send when back online.");
-  }
-});
-
-// --- PDF Download (single page, two columns) ---
-document.getElementById("downloadPdfBtn").addEventListener("click", async () => {
-  const { jsPDF } = window.jspdf;
-  const doc = new jsPDF();
-
-  doc.setFontSize(20);
-  doc.text("Double-Entry Journal", 20, 20);
-  doc.setFontSize(12);
-  doc.text(`Student: ${anonymousId}`, 20, 30);
-  doc.text(`Assignment: ${currentAssignment?.title || "—"}`, 20, 40);
-  doc.text(`Text: ${currentAssignment?.text_title || "—"} by ${currentAssignment?.text_author || "—"}`, 20, 50);
-
-  // Two columns: Quotes (left) | Annotations (right)
-  const leftColX = 20;
-  const rightColX = 110;
-  let y = 70;
-
-  doc.setFontSize(14);
-  doc.text("Quotes", leftColX, y);
-  doc.text("Annotations / Thoughts / Analysis", rightColX, y);
-  y += 10;
-
-  doc.setLineWidth(0.5);
-  doc.line(leftColX, y, rightColX - 10, y);
-  doc.line(rightColX, y, 200, y);
-  y += 10;
-
-  // Collect entries
-  const entries = [];
-  if (currentSubmission?.quotes) {
-    JSON.parse(currentSubmission.quotes).forEach((q) => {
-      entries.push({ type: "quote", ...q });
-    });
-  }
-  if (currentSubmission?.annotations) {
-    JSON.parse(currentSubmission.annotations).forEach((a) => {
-      entries.push({ type: "annotation", ...a });
-    });
-  }
-
-  // Sort by timestamp
-  entries.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-
-  entries.forEach((entry) => {
-    const isQuote = entry.type === "quote";
-    const colX = isQuote ? leftColX : rightColX;
-    const colWidth = isQuote ? 80 : 80;
-
-    doc.setFontSize(10);
-    const textContent = isQuote ? `"${entry.quote}"` : entry.annotation;
-    const pageInfo = entry.page ? ` (p.${entry.page})` : "";
-
-    const lines = doc.splitTextToSize(textContent + pageInfo, colWidth);
-    doc.text(lines, colX, y);
-    y += lines.length * 6 + 8;
-
-    if (y > 280) {
-      doc.addPage();
-      y = 20;
-    }
+    const safeFile = sanitizeFilename((currentAssignment && currentAssignment.title) || "journal");
+    doc.save(`DEJ_${sanitizeFilename(anonymousId)}_${safeFile}.pdf`);
+    toast("PDF journal exported!", "success");
   });
 
-  doc.save(`DEJ_${anonymousId}_${currentAssignment?.title || "journal"}.pdf`);
-});
-
-// --- Initial load ---
-loadAssignment();
-
-// Auto-save draft every 30 seconds
-setInterval(async () => {
-  // Draft saving handled per-action
-}, 30000);
+  // --- Initial route ---
+  const urlParams = new URLSearchParams(window.location.search);
+  const rawId = urlParams.get("id");
+  const assignmentId = rawId ? parseInt(rawId, 10) : NaN;
+  if (Number.isInteger(assignmentId) && assignmentId > 0) {
+    loadAssignment(assignmentId);
+  } else {
+    showAssignmentShelf();
+  }
+})();
