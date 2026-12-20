@@ -12,6 +12,7 @@
     toast,
     renderCompanionBadge,
     renderLiteraryQuip,
+    portalUrl,
     clearAuth,
     formatDate,
     statusLabel,
@@ -22,7 +23,7 @@
 
   if (!token || role !== "admin") {
     clearAuth(true);
-    window.location.href = "index.html";
+    window.location.href = portalUrl("dev");
     return;
   }
 
@@ -33,7 +34,7 @@
 
   document.getElementById("logoutBtn").addEventListener("click", () => {
     clearAuth(true);
-    window.location.href = "index.html";
+    window.location.href = portalUrl("dev");
   });
 
   const adminStatus = document.getElementById("adminStatus");

@@ -13,6 +13,7 @@
     toast,
     renderCompanionBadge,
     renderLiteraryQuip,
+    portalUrl,
     clearAuth,
     formatDate,
     isValidFilenameExt,
@@ -23,7 +24,7 @@
   const userType = localStorage.getItem("userType");
   if (!token || (userType && userType === "student")) {
     clearAuth(true);
-    window.location.href = "index.html";
+    window.location.href = portalUrl("edu");
     return;
   }
 
@@ -36,7 +37,7 @@
 
   document.getElementById("logoutBtn").addEventListener("click", () => {
     clearAuth(true);
-    window.location.href = "index.html";
+    window.location.href = portalUrl("edu");
   });
 
   function authHeaders() {

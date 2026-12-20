@@ -223,20 +223,38 @@
     return match;
   }
 
+  function portalUrl(name) {
+    const isLocal = ["localhost", "127.0.0.1"].includes(global.location.hostname);
+    if (name === "home") return isLocal ? "index.html" : "/";
+    const map = { stu: "stu", edu: "edu", dev: "dev" };
+    const slug = map[name] || "home";
+    if (slug === "home") return isLocal ? "index.html" : "/";
+    return isLocal ? `${slug}.html` : `/${slug}`;
+  }
+
   function renderCompanionPicker(container, onChange) {
     if (!container) return;
     container.innerHTML = "";
     const active = getCompanion();
+    const isCompact = !!container.closest(".compact");
     const grid = el("div", { class: "companion-grid", role: "radiogroup", "aria-label": "Choose your reading companion" });
 
     COMPANIONS.forEach((comp) => {
       const isSelected = comp.id === active.id;
+      const children = [
+        el("img", { src: comp.svg, alt: "", class: "companion-avatar", width: isCompact ? 42 : 52, height: isCompact ? 42 : 52 }),
+        el("span", { class: "companion-name", text: comp.name }),
+      ];
+      if (!isCompact) {
+        children.push(el("span", { class: "companion-badge", text: comp.badge }));
+      }
       const btn = el(
         "button",
         {
           type: "button",
           class: `companion-option${isSelected ? " selected" : ""}`,
           role: "radio",
+          title: `${comp.badge} — ${comp.motto}`,
           "aria-checked": isSelected ? "true" : "false",
           dataset: { companionId: comp.id },
           style: `--comp-accent: ${comp.accent}; --comp-soft: ${comp.softBg};`,
@@ -246,18 +264,15 @@
             if (typeof onChange === "function") onChange(comp);
           },
         },
-        [
-          el("img", { src: comp.svg, alt: "", class: "companion-avatar", width: 52, height: 52 }),
-          el("span", { class: "companion-name", text: comp.name }),
-          el("span", { class: "companion-badge", text: comp.badge }),
-        ]
+        children
       );
       grid.appendChild(btn);
     });
 
-    const caption = el("p", { class: "companion-motto", text: `“${active.motto}”` });
     container.appendChild(grid);
-    container.appendChild(caption);
+    if (!isCompact) {
+      container.appendChild(el("p", { class: "companion-motto", text: `“${active.motto}”` }));
+    }
   }
 
   function renderCompanionBadge(container, prefixLabel) {
@@ -350,6 +365,7 @@
     renderCompanionPicker,
     renderCompanionBadge,
     renderLiteraryQuip,
+    portalUrl,
     clearAuth,
     formatDate,
     isValidFilenameExt,

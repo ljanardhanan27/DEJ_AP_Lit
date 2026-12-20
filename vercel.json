@@ -2,6 +2,14 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": null,
   "outputDirectory": "frontend",
+  "rewrites": [
+    { "source": "/stu", "destination": "/stu.html" },
+    { "source": "/stu/", "destination": "/stu.html" },
+    { "source": "/edu", "destination": "/edu.html" },
+    { "source": "/edu/", "destination": "/edu.html" },
+    { "source": "/dev", "destination": "/dev.html" },
+    { "source": "/dev/", "destination": "/dev.html" }
+  ],
   "headers": [
     {
       "source": "/(.*)",

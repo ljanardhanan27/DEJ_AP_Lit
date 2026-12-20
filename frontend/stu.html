@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Student — DEJ Journal</title>
+  <link rel="icon" type="image/svg+xml" href="assets/logo-quill.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <div class="portal-shell">
+    <div class="portal-topbar">
+      <a href="/" class="back-pill" data-portal="home">← DEJ</a>
+      <div id="headerCompanionSlot"></div>
+    </div>
+
+    <main id="main-content" class="portal-card-wrap">
+      <section class="card student-card cozy-auth-card" aria-labelledby="studentAccessHeading">
+        <div class="cozy-card-badge">
+          <img src="assets/motif-cabin.svg" alt="" width="44" height="44">
+        </div>
+        <h1 id="studentAccessHeading">Reading Room</h1>
+
+        <div id="resumeSessionSlot" class="hidden"></div>
+        <div id="statusMsg" class="status hidden" role="status" aria-live="polite"></div>
+
+        <form id="studentJoinForm" novalidate>
+          <div class="form-group">
+            <label for="joinClassCode">Class Code</label>
+            <input type="text" id="joinClassCode" placeholder="ABCD1234" maxlength="20" autocomplete="off" required>
+          </div>
+          <div class="form-group">
+            <label for="joinAnonymousId">Student ID <span class="label-hint">(optional)</span></label>
+            <input type="text" id="joinAnonymousId" placeholder="student_xxxxxxxx" maxlength="50" autocomplete="off">
+          </div>
+          <button type="submit" class="btn btn-forest" id="studentJoinBtn">Enter →</button>
+        </form>
+      </section>
+
+      <section class="companion-panel compact" aria-labelledby="companionHeading">
+        <div class="companion-panel-head">
+          <h2 id="companionHeading">Companion</h2>
+        </div>
+        <div id="companionPicker"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="js/literary.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

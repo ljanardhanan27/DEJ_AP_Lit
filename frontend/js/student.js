@@ -15,6 +15,7 @@
     renderCompanionBadge,
     renderCompanionPicker,
     renderLiteraryQuip,
+    portalUrl,
     clearAuth,
     statusLabel,
     sanitizeFilename,
@@ -27,7 +28,7 @@
 
   if (!studentToken || !anonymousId) {
     clearAuth(true);
-    window.location.href = "index.html";
+    window.location.href = portalUrl("stu");
     return;
   }
 
@@ -43,7 +44,7 @@
 
   document.getElementById("logoutBtn").addEventListener("click", () => {
     clearAuth(true);
-    window.location.href = "index.html";
+    window.location.href = portalUrl("stu");
   });
 
   const statusBanner = document.getElementById("studentStatus");
