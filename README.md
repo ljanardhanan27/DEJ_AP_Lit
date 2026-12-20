@@ -41,10 +41,10 @@ A free, privacy-focused web app for AP Literature classes. Students read texts a
 
 | Variable | Value |
 |----------|-------|
-| `DATABASE_URL` | Auto-provided by Render |
-| `SECRET_KEY` | Any random string (generate: `python -c "import secrets; print(secrets.token_hex(32))"`) |
-| `ENCRYPTION_KEY` | Generate: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `CORS_ORIGINS` | `https://your-app.vercel.app` (your Vercel URL) |
+| `DATABASE_URL` | Link to `dej-ap-lit-db` → `connectionString` |
+| `SECRET_KEY` | Generate locally: `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `ENCRYPTION_KEY` | Generate locally: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` (do **not** use `generateValue: true`) |
+| `CORS_ORIGINS` | Leave unset until Vercel deploys, then set to `https://your-app.vercel.app` (no trailing slash; empty string blocks all requests) |
 | `OPENROUTER_API_KEY` | Get free key at https://openrouter.ai |
 | `GROQ_API_KEY` | Get free key at https://console.groq.com |
 | `GEMINI_API_KEY` | Get free key at https://aistudio.google.com |
@@ -57,20 +57,26 @@ A free, privacy-focused web app for AP Literature classes. Students read texts a
 
 1. Create an account at [Vercel](https://vercel.com)
 2. Connect your GitHub repo
-3. Import the project — Vercel will detect `vercel.json` and deploy the static frontend
-4. Set the API base URL: In your Vercel frontend, you can set `window.API_BASE` in the browser console, or update `frontend/js/*.js` to point to your Render backend URL before deploying.
+3. Import the project — set Framework Preset to `Other` and leave Output Directory blank/default (`vercel.json` already routes `/(.*)` to `/frontend/$1`).
+4. The frontend JS files (`frontend/js/{app,teacher,student,admin}.js`) automatically use `http://localhost:8001` locally and `https://dej-ap-lit-backend.onrender.com` in production (update that URL if your Render service URL differs).
 
 #### 3. Create Admin Account
 
 After deployment, create the admin user directly in the database:
 
-```bash
-# Connect to your Render PostgreSQL database, then:
+```sql
+-- Connect to your Render PostgreSQL database, then:
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 INSERT INTO teachers (username, password_hash, role, email, created_at)
-VALUES ('admin', crypt('admin123', gen_salt('bf')), 'admin', 'admin@dej.local', NOW());
+VALUES ('admin', crypt('YOUR_STRONG_PASSWORD', gen_salt('bf')), 'admin', 'admin@dej.local', NOW());
 ```
 
 Or use a database client to connect to your Render DB and insert the admin user.
+
+#### 4. Keep Backend Awake (Optional Free Cron Ping)
+
+Render's free tier spins down after 15 minutes of inactivity. Create a free GET job at [cron-job.org](https://cron-job.org) every 14 minutes pointing to:
+`https://dej-ap-lit-backend.onrender.com/api/health` (use `/api/health`, not `/health`).
 
 ### Option B: Local Development
 
@@ -95,7 +101,7 @@ Frontend runs at `http://localhost:8081`.
 
 | Role | Username | Password | How to create |
 |------|----------|----------|---------------|
-| Admin | `admin` | `admin123` | Insert directly into database |
+| Admin | `admin` | (set strong password in SQL) | Insert directly into database |
 | Teacher | (register via UI) | (set at registration) | Register at frontend landing page |
 | Student | (class code + anonymous ID) | (none) | Join with class code from teacher |
 

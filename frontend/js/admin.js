@@ -1,4 +1,4 @@
-const API_BASE = window.API_BASE || "http://localhost:8001";
+const API_BASE = window.API_BASE || (["localhost", "127.0.0.1"].includes(window.location.hostname) ? "http://localhost:8001" : "https://dej-ap-lit-backend.onrender.com");
 
 // --- Auth check ---
 const token = localStorage.getItem("token");

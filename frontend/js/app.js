@@ -1,4 +1,4 @@
-const API_BASE = window.API_BASE || "http://localhost:8001"; // Change to your deployed backend URL
+const API_BASE = window.API_BASE || (["localhost", "127.0.0.1"].includes(window.location.hostname) ? "http://localhost:8001" : "https://dej-ap-lit-backend.onrender.com");
 
 const statusMsg = document.getElementById("statusMsg");
 

@@ -2,6 +2,7 @@ services:
   - type: web
     name: dej-ap-lit-backend
     env: python
+    region: oregon
     buildCommand: "pip install -r backend/requirements.txt"
     startCommand: "cd backend && python main.py"
     envVars:
@@ -12,7 +13,7 @@ services:
       - key: SECRET_KEY
         generateValue: true
       - key: ENCRYPTION_KEY
-        generateValue: true
+        sync: false  # Set manually with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
       - key: CORS_ORIGINS
         sync: false
       - key: OPENROUTER_API_KEY

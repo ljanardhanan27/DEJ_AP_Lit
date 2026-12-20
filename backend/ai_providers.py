@@ -15,11 +15,11 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 HUGGINGFACE_API_KEY = os.getenv("HUGGINGFACE_API_KEY", "")
 
-# Free models on each provider
-OPENROUTER_FREE_MODEL = "openrouter/auto:free"  # routes to a free model
-GROQ_MODEL = "llama3-8b-8192"
-GEMINI_MODEL = "gemini-1.5-flash-latest"
-HUGGINGFACE_MODEL = "HuggingFaceH4/zephyr-7b-beta"
+# Free/default models on each provider (overridable via environment variables)
+OPENROUTER_FREE_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+HUGGINGFACE_MODEL = os.getenv("HUGGINGFACE_MODEL", "meta-llama/Llama-3.1-8B-Instruct:cheapest")
 
 
 class AIProviderError(Exception):
