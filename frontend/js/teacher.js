@@ -37,32 +37,263 @@ async function loadClasses() {
     container.innerHTML = "";
 
     if (classes.length === 0) {
-      container.innerHTML = '<div class="empty-state">No classes yet. Create one in the dashboard.</div>';
+      container.innerHTML = '<div class="empty-state">No classes yet. Use Create Class above to get started.</div>';
+      document.getElementById("assignClass").innerHTML = "";
+      document.getElementById("importClass").innerHTML = "";
       return;
     }
 
     classes.forEach((cls) => {
       const el = document.createElement("div");
       el.className = "list-item";
-      el.innerHTML = `
-        <div class="list-item-content">
-          <h3>${cls.name}</h3>
-          <p>Class Code: <code>${cls.class_code}</code></p>
-        </div>
-        <div class="list-item-meta">
-          <span class="stat-badge">ID: ${cls.id}</span>
-        </div>
-      `;
+
+      const content = document.createElement("div");
+      content.className = "list-item-content";
+      const h3 = document.createElement("h3");
+      h3.textContent = cls.name;
+      const p = document.createElement("p");
+      p.innerHTML = `Class Code: <code></code> • Students: ${cls.student_count ?? 0}`;
+      p.querySelector("code").textContent = cls.class_code;
+      content.appendChild(h3);
+      content.appendChild(p);
+
+      const meta = document.createElement("div");
+      meta.className = "list-item-meta";
+      const badge = document.createElement("span");
+      badge.className = "stat-badge";
+      badge.textContent = `ID: ${cls.id}`;
+      const viewBtn = document.createElement("button");
+      viewBtn.className = "btn-small secondary";
+      viewBtn.style.marginTop = "6px";
+      viewBtn.textContent = "View Roster IDs";
+      viewBtn.addEventListener("click", () => viewClassStudents(cls.id, cls.name, cls.class_code));
+      meta.appendChild(badge);
+      meta.appendChild(document.createElement("br"));
+      meta.appendChild(viewBtn);
+
+      el.appendChild(content);
+      el.appendChild(meta);
       container.appendChild(el);
     });
 
-    // Populate class select
-    const select = document.getElementById("assignClass");
-    select.innerHTML = classes.map(c => `<option value="${c.id}">${c.name}</option>`).join("");
+    // Populate class selects
+    const assignSelect = document.getElementById("assignClass");
+    const importSelect = document.getElementById("importClass");
+    const fillSelect = (sel) => {
+      sel.innerHTML = "";
+      classes.forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = `${c.name} (${c.class_code})`;
+        sel.appendChild(opt);
+      });
+    };
+    fillSelect(assignSelect);
+    fillSelect(importSelect);
   } catch (err) {
     console.error(err);
   }
 }
+
+// --- Create class ---
+document.getElementById("createClassForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const statusEl = document.getElementById("createClassStatus");
+  const name = document.getElementById("className").value.trim();
+  if (!name) return;
+
+  const formData = new FormData();
+  formData.append("name", name);
+
+  try {
+    const res = await fetch(`${API_BASE}/api/teacher/classes`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: formData,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to create class");
+
+    statusEl.textContent = `Created "${data.name}" — Class Code: ${data.class_code}`;
+    statusEl.className = "status success";
+    statusEl.classList.remove("hidden");
+    document.getElementById("createClassForm").reset();
+    loadClasses();
+  } catch (err) {
+    statusEl.textContent = err.message;
+    statusEl.className = "status error";
+    statusEl.classList.remove("hidden");
+  }
+});
+
+// --- View roster anonymous IDs ---
+async function viewClassStudents(classId, className, classCode) {
+  try {
+    const res = await fetch(`${API_BASE}/api/teacher/classes/${classId}/students`, {
+      headers: authHeaders(),
+    });
+    const students = await res.json();
+    if (!res.ok) throw new Error(students.detail || "Failed to load students");
+
+    const container = document.getElementById("classesList");
+    container.innerHTML = "";
+
+    const header = document.createElement("h3");
+    header.textContent = `${className} (${classCode}) — ${students.length} student(s)`;
+    container.appendChild(header);
+
+    if (students.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No students in this class yet.";
+      container.appendChild(empty);
+    } else {
+      const list = document.createElement("ul");
+      list.style.margin = "10px 0";
+      list.style.paddingLeft = "20px";
+      students.forEach((s) => {
+        const li = document.createElement("li");
+        const code = document.createElement("code");
+        code.textContent = s.anonymous_id;
+        li.appendChild(code);
+        list.appendChild(li);
+      });
+      container.appendChild(list);
+    }
+
+    const backBtn = document.createElement("button");
+    backBtn.className = "btn btn-secondary";
+    backBtn.textContent = "Back to Classes";
+    backBtn.addEventListener("click", loadClasses);
+    container.appendChild(backBtn);
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+// --- Mass import students (.csv / .xlsx) ---
+document.getElementById("importStudentsForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const classId = document.getElementById("importClass").value;
+  const mode = document.getElementById("importMode").value;
+  const fileInput = document.getElementById("studentsFile");
+  const resultEl = document.getElementById("importResult");
+  const file = fileInput.files[0];
+
+  if (!classId) {
+    alert("Create and select a class first.");
+    return;
+  }
+  if (!file) {
+    alert("Choose a .csv or .xlsx file.");
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("mode", mode);
+
+  resultEl.className = "";
+  resultEl.textContent = "Importing students...";
+
+  try {
+    const res = await fetch(`${API_BASE}/api/teacher/classes/${classId}/import-students`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: formData,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Import failed");
+
+    resultEl.innerHTML = "";
+
+    const summary = document.createElement("p");
+    summary.className = "status success";
+    summary.textContent = `Imported ${data.created_count} student(s) into "${data.class_name}" (skipped: ${data.skipped_count}).`;
+    resultEl.appendChild(summary);
+
+    if (data.mode === "auto") {
+      const reminder = document.createElement("p");
+      reminder.className = "small";
+      reminder.style.marginTop = "8px";
+      reminder.textContent = "Save this CSV now — student names are NOT stored in the database.";
+      resultEl.appendChild(reminder);
+    }
+
+    if (data.created_count > 0 && data.csv) {
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "btn btn-secondary";
+      dlBtn.style.margin = "8px 0";
+      dlBtn.textContent = "Download Roster CSV";
+      dlBtn.addEventListener("click", () => {
+        const blob = new Blob([data.csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `class_${data.class_code}_roster.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+      resultEl.appendChild(dlBtn);
+
+      const table = document.createElement("table");
+      table.style.width = "100%";
+      table.style.borderCollapse = "collapse";
+      table.style.marginTop = "8px";
+      const thead = document.createElement("thead");
+      const hRow = document.createElement("tr");
+      ["Label", "Anonymous ID", "Class Code"].forEach((col) => {
+        const th = document.createElement("th");
+        th.textContent = col;
+        th.style.textAlign = "left";
+        th.style.borderBottom = "1px solid #d1d5db";
+        th.style.padding = "6px 4px";
+        hRow.appendChild(th);
+      });
+      thead.appendChild(hRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      (data.students || []).forEach((s) => {
+        const tr = document.createElement("tr");
+        [s.label, s.anonymous_id, data.class_code].forEach((val, idx) => {
+          const td = document.createElement("td");
+          td.style.padding = "4px";
+          td.style.borderBottom = "1px solid #f3f4f6";
+          if (idx >= 1) {
+            const code = document.createElement("code");
+            code.textContent = val;
+            td.appendChild(code);
+          } else {
+            td.textContent = val;
+          }
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      resultEl.appendChild(table);
+    }
+
+    if ((data.skipped || []).length > 0) {
+      const skipNote = document.createElement("p");
+      skipNote.className = "small";
+      skipNote.style.marginTop = "8px";
+      skipNote.textContent = "Skipped: " + data.skipped.map((x) => `${x.label} (${x.reason})`).join(", ");
+      resultEl.appendChild(skipNote);
+    }
+
+    fileInput.value = "";
+    loadClasses();
+  } catch (err) {
+    resultEl.innerHTML = "";
+    const errP = document.createElement("p");
+    errP.className = "status error";
+    errP.textContent = err.message;
+    resultEl.appendChild(errP);
+  }
+});
 
 // --- Load texts ---
 

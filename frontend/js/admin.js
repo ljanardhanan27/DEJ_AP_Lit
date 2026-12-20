@@ -283,9 +283,44 @@ window.viewStudentSubmissions = async (studentId) => {
   }
 };
 
+// --- Add teacher ---
+document.getElementById("addTeacherForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const statusEl = document.getElementById("addTeacherStatus");
+  const username = document.getElementById("newTeacherUsername").value.trim();
+  const password = document.getElementById("newTeacherPassword").value;
+  const email = document.getElementById("newTeacherEmail").value.trim();
+
+  const formData = new FormData();
+  formData.append("username", username);
+  formData.append("password", password);
+  if (email) formData.append("email", email);
+
+  try {
+    const res = await fetch(`${API_BASE}/api/admin/teachers`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: formData,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to create teacher");
+
+    statusEl.textContent = `Teacher "${data.username}" created.`;
+    statusEl.className = "status success";
+    statusEl.classList.remove("hidden");
+    document.getElementById("addTeacherForm").reset();
+    loadTeachers();
+    loadDashboard();
+  } catch (err) {
+    statusEl.textContent = err.message;
+    statusEl.className = "status error";
+    statusEl.classList.remove("hidden");
+  }
+});
+
 // --- Purge unit ---
 document.getElementById("purgeBtn").addEventListener("click", async () => {
-  const unitId = document.getElementById("purgeUnitId").value;
+  const unitId = document.getElementById("purgeUnitId").value.trim();
   if (!unitId) {
     alert("Enter a unit ID");
     return;
@@ -295,12 +330,12 @@ document.getElementById("purgeBtn").addEventListener("click", async () => {
   }
 
   try {
-    const res = await fetch(`${API_BASE}/api/admin/units/${unit_id}/purge`, {
+    const res = await fetch(`${API_BASE}/api/admin/units/${unitId}/purge`, {
       method: "POST",
       headers: authHeaders(),
     });
     if (!res.ok) throw new Error("Purge failed");
-    document.getElementById("purgeResult").textContent = `Unit ${unit_id} purged across all teachers.`;
+    document.getElementById("purgeResult").textContent = `Unit ${unitId} purged across all teachers.`;
     document.getElementById("purgeResult").className = "status success";
     document.getElementById("purgeResult").classList.remove("hidden");
     document.getElementById("purgeUnitId").value = "";

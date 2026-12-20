@@ -5,6 +5,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 from typing import List, Optional
 import asyncio
+import csv
+import io
 import json
 import uuid
 import os
@@ -125,7 +127,180 @@ def list_classes(db: Session = Depends(get_db), teacher: Teacher = Depends(requi
         classes = db.query(Class).all()
     else:
         classes = db.query(Class).filter(Class.teacher_id == teacher.id).all()
-    return [{"id": c.id, "name": c.name, "class_code": c.class_code, "teacher_id": c.teacher_id} for c in classes]
+    result = []
+    for c in classes:
+        student_count = db.query(Student).filter(Student.class_id == c.id).count()
+        result.append({
+            "id": c.id,
+            "name": c.name,
+            "class_code": c.class_code,
+            "teacher_id": c.teacher_id,
+            "student_count": student_count,
+        })
+    return result
+
+
+def _csv_safe(value: str) -> str:
+    """Neutralize spreadsheet formula injection for exported CSV values."""
+    if value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+def _extract_roster_labels(filename: str, raw_bytes: bytes) -> List[str]:
+    """Parse student labels/IDs in memory from .csv or .xlsx. Never writes to disk."""
+    lower = (filename or "").lower()
+    rows: List[List[str]] = []
+
+    if lower.endswith(".csv"):
+        try:
+            text_data = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text_data = raw_bytes.decode("latin-1")
+        reader = csv.reader(io.StringIO(text_data))
+        for r in reader:
+            rows.append([str(cell).strip() if cell is not None else "" for cell in r])
+    elif lower.endswith(".xlsx"):
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            for r in ws.iter_rows(values_only=True):
+                rows.append([str(cell).strip() if cell is not None else "" for cell in r])
+        finally:
+            wb.close()
+    else:
+        raise HTTPException(status_code=400, detail="Only .csv and .xlsx files are supported")
+
+    # Drop completely blank rows
+    rows = [r for r in rows if any(cell for cell in r)]
+    if not rows:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    # Choose column by recognized header or fall back to first non-empty column
+    recognized_headers = {
+        "name", "student", "student name", "student_name",
+        "full name", "full_name", "anonymous_id", "anonymous id", "id", "code", "label",
+    }
+    col_idx = 0
+    start_row = 0
+    first_row_lower = [c.lower().strip() for c in rows[0]]
+    matched_idx = next((i for i, h in enumerate(first_row_lower) if h in recognized_headers), None)
+    if matched_idx is not None:
+        col_idx = matched_idx
+        start_row = 1
+    else:
+        first_non_empty = next((i for i, c in enumerate(rows[0]) if c), 0)
+        col_idx = first_non_empty
+
+    labels = []
+    for r in rows[start_row:]:
+        if col_idx < len(r) and r[col_idx]:
+            labels.append(r[col_idx])
+
+    if not labels:
+        raise HTTPException(status_code=400, detail="No student rows found in uploaded file")
+    if len(labels) > 500:
+        raise HTTPException(status_code=400, detail="Maximum 500 students per upload")
+    return labels
+
+
+@app.get("/api/teacher/classes/{class_id}/students")
+def list_class_students(class_id: int, db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
+    if teacher.role == "admin":
+        cls = db.query(Class).filter(Class.id == class_id).first()
+    else:
+        cls = db.query(Class).filter(Class.id == class_id, Class.teacher_id == teacher.id).first()
+    if not cls:
+        raise HTTPException(status_code=404, detail="Class not found")
+    students = db.query(Student).filter(Student.class_id == cls.id).all()
+    return [
+        {
+            "id": s.id,
+            "anonymous_id": s.anonymous_id,
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+        }
+        for s in students
+    ]
+
+
+@app.post("/api/teacher/classes/{class_id}/import-students")
+def import_students(
+    class_id: int,
+    file: UploadFile = File(...),
+    mode: str = Form("auto"),
+    db: Session = Depends(get_db),
+    teacher: Teacher = Depends(require_teacher),
+):
+    """
+    Bulk-import students from .csv or .xlsx into a class.
+    mode='auto': generate anonymous IDs; roster labels are NEVER stored in the DB.
+    mode='existing_ids': use cell values directly as anonymous_id.
+    """
+    if mode not in ("auto", "existing_ids"):
+        raise HTTPException(status_code=400, detail="Invalid mode; use 'auto' or 'existing_ids'")
+
+    if teacher.role == "admin":
+        cls = db.query(Class).filter(Class.id == class_id).first()
+    else:
+        cls = db.query(Class).filter(Class.id == class_id, Class.teacher_id == teacher.id).first()
+    if not cls:
+        raise HTTPException(status_code=404, detail="Class not found")
+
+    raw_bytes = file.file.read(2 * 1024 * 1024 + 1)
+    if len(raw_bytes) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 2 MB)")
+
+    try:
+        labels = _extract_roster_labels(file.filename or "", raw_bytes)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read uploaded file")
+
+    existing_ids = {row[0] for row in db.query(Student.anonymous_id).all()}
+    created_rows: List[dict] = []
+    skipped_rows: List[dict] = []
+
+    for label in labels:
+        if mode == "auto":
+            anon_id = f"student_{uuid.uuid4().hex[:8]}"
+            while anon_id in existing_ids:
+                anon_id = f"student_{uuid.uuid4().hex[:8]}"
+            existing_ids.add(anon_id)
+            db.add(Student(anonymous_id=anon_id, class_id=cls.id))
+            created_rows.append({"label": label, "anonymous_id": anon_id})
+        else:
+            anon_id = label.strip()
+            if not anon_id or len(anon_id) > 50:
+                skipped_rows.append({"label": label, "reason": "ID must be 1-50 characters"})
+                continue
+            if anon_id in existing_ids:
+                skipped_rows.append({"label": label, "reason": "ID already exists"})
+                continue
+            existing_ids.add(anon_id)
+            db.add(Student(anonymous_id=anon_id, class_id=cls.id))
+            created_rows.append({"label": label, "anonymous_id": anon_id})
+
+    db.commit()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Label", "Anonymous ID", "Class Code"])
+    for row in created_rows:
+        writer.writerow([_csv_safe(row["label"]), row["anonymous_id"], cls.class_code])
+
+    return {
+        "class_id": cls.id,
+        "class_name": cls.name,
+        "class_code": cls.class_code,
+        "mode": mode,
+        "created_count": len(created_rows),
+        "skipped_count": len(skipped_rows),
+        "skipped": skipped_rows,
+        "students": created_rows,
+        "csv": output.getvalue(),
+    }
 
 
 # --- Teacher: Texts ---
@@ -416,19 +591,45 @@ def purge_unit(unit_id: str, db: Session = Depends(get_db), teacher: Teacher = D
     return _purge_assignments(db, assignments, unit_id)
 
 
-# --- Student: Join class ---
+# --- Student: Join / Sign in to class ---
 
 @app.post("/api/student/join")
-def student_join(class_code: str = Form(...), db: Session = Depends(get_db)):
-    cls = db.query(Class).filter(Class.class_code == class_code).first()
+def student_join(
+    class_code: str = Form(...),
+    anonymous_id: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    clean_code = class_code.strip().upper()
+    cls = db.query(Class).filter(Class.class_code == clean_code).first()
     if not cls:
         raise HTTPException(status_code=404, detail="Invalid class code")
-    anonymous_id = f"student_{uuid.uuid4().hex[:8]}"
-    student = Student(anonymous_id=anonymous_id, class_id=cls.id)
+
+    clean_id = (anonymous_id or "").strip()
+    if clean_id:
+        student = db.query(Student).filter(
+            Student.anonymous_id == clean_id,
+            Student.class_id == cls.id,
+        ).first()
+        if not student:
+            raise HTTPException(status_code=404, detail="Anonymous ID not found in this class")
+        return {
+            "anonymous_id": student.anonymous_id,
+            "class_id": cls.id,
+            "class_name": cls.name,
+            "existing": True,
+        }
+
+    new_anon_id = f"student_{uuid.uuid4().hex[:8]}"
+    student = Student(anonymous_id=new_anon_id, class_id=cls.id)
     db.add(student)
     db.commit()
     db.refresh(student)
-    return {"anonymous_id": student.anonymous_id, "class_id": cls.id, "class_name": cls.name}
+    return {
+        "anonymous_id": student.anonymous_id,
+        "class_id": cls.id,
+        "class_name": cls.name,
+        "existing": False,
+    }
 
 
 # --- Student: Get assignment ---
@@ -635,6 +836,45 @@ def admin_list_teachers(user: Teacher = Depends(require_admin), db: Session = De
         }
         for t in teachers
     ]
+
+
+@app.post("/api/admin/teachers")
+def admin_create_teacher(
+    username: str = Form(...),
+    password: str = Form(...),
+    email: Optional[str] = Form(None),
+    user: Teacher = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Admin-only endpoint to create a teacher account."""
+    clean_username = username.strip()
+    if not clean_username or len(clean_username) > 50:
+        raise HTTPException(status_code=400, detail="Username must be 1-50 characters")
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    if db.query(Teacher).filter(Teacher.username == clean_username).first():
+        raise HTTPException(status_code=400, detail="Username already exists")
+
+    clean_email = (email or "").strip() or None
+    if clean_email and len(clean_email) > 100:
+        raise HTTPException(status_code=400, detail="Email must be 100 characters or fewer")
+
+    teacher = Teacher(
+        username=clean_username,
+        password_hash=get_password_hash(password),
+        email=clean_email,
+        role="teacher",
+    )
+    db.add(teacher)
+    db.commit()
+    db.refresh(teacher)
+    return {
+        "id": teacher.id,
+        "username": teacher.username,
+        "role": teacher.role,
+        "email": teacher.email,
+        "created_at": teacher.created_at.isoformat() if teacher.created_at else None,
+    }
 
 
 @app.get("/api/admin/students")

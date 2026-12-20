@@ -70,32 +70,37 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
   }
 });
 
-// --- Student Join ---
+// --- Student Join / Sign In ---
 document.getElementById("studentJoinForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   hideStatus();
-  const classCode = document.getElementById("joinClassCode").value;
-  const anonymousId = document.getElementById("joinAnonymousId").value;
+  const classCode = document.getElementById("joinClassCode").value.trim();
+  const anonymousId = document.getElementById("joinAnonymousId").value.trim();
 
   try {
     const formData = new FormData();
     formData.append("class_code", classCode);
+    if (anonymousId) {
+      formData.append("anonymous_id", anonymousId);
+    }
 
     const res = await fetch(`${API_BASE}/api/student/join`, {
       method: "POST",
       body: formData,
     });
 
-    if (!res.ok) throw new Error("Invalid class code");
-
     const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Invalid class code");
+
     localStorage.setItem("anonymous_id", data.anonymous_id);
     localStorage.setItem("class_id", data.class_id);
     localStorage.setItem("class_name", data.class_name);
     localStorage.setItem("userType", "student");
 
-    // Show the anonymous ID so the student can save it
-    showStatus(`Joined "${data.class_name}". Save your ID: ${data.anonymous_id}`, "success");
+    const msg = data.existing
+      ? `Welcome back to "${data.class_name}" (${data.anonymous_id}).`
+      : `Joined "${data.class_name}". Save your ID: ${data.anonymous_id}`;
+    showStatus(msg, "success");
     document.getElementById("joinClassCode").value = "";
     document.getElementById("joinAnonymousId").value = "";
 
