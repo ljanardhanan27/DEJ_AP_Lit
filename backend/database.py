@@ -9,9 +9,11 @@ if not DATABASE_URL:
     # Fallback to SQLite for local development
     DATABASE_URL = "sqlite:///./dej_app.db"
 
-# Render provides postgres:// but SQLAlchemy needs postgresql://
+# Normalize postgres:// / postgresql:// to explicitly use psycopg2 (SQLAlchemy 2.1+ defaults to psycopg v3)
 if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg2://", 1)
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 connect_args = {}
 engine_kwargs = {"pool_pre_ping": True}
