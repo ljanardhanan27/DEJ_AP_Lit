@@ -52,7 +52,7 @@ class ReadingText(Base):
     id = Column(Integer, primary_key=True, index=True)
     title = Column(String(200), nullable=False)
     author = Column(String(100), nullable=True)
-    content = Column(Text, nullable=False)  # full text excerpt
+    content = Column(Text, nullable=True)  # unused when encrypted_content is set
     encrypted_content = Column(Text, nullable=True)  # encrypted version for storage
     teacher_id = Column(Integer, ForeignKey("teachers.id"), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

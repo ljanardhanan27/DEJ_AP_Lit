@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from typing import List, Optional
+import asyncio
 import json
 import uuid
 import os
@@ -183,7 +184,6 @@ Return JSON:
 }}"""
 
     try:
-        import asyncio
         response = asyncio.run(get_ai_response(prompt, SOCRATIC_SYSTEM_PROMPT))
         start = response.find("{")
         end = response.rfind("}") + 1
@@ -218,9 +218,13 @@ def create_assignment(
     class_id: int = Form(...),
     socratic_questions: str = Form("[]"),
     reading_check_questions: str = Form("[]"),
+    unit_id: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     teacher: Teacher = Depends(require_teacher),
 ):
+    clean_unit_id = (unit_id or "").strip() or str(uuid.uuid4())[:8]
+    if len(clean_unit_id) > 50:
+        raise HTTPException(status_code=400, detail="unit_id must be 50 characters or fewer")
     assignment = Assignment(
         title=title,
         text_id=text_id,
@@ -228,7 +232,7 @@ def create_assignment(
         teacher_id=teacher.id,
         socratic_questions=socratic_questions,
         reading_check_questions=reading_check_questions,
-        unit_id=str(uuid.uuid4())[:8],
+        unit_id=clean_unit_id,
     )
     db.add(assignment)
     db.commit()
@@ -320,12 +324,48 @@ def export_csv(assignment_id: int, db: Session = Depends(get_db), teacher: Teach
 
 # --- Teacher: Disputes ---
 
+def _purge_assignments(db: Session, assignments: List[Assignment], unit_id: str) -> dict:
+    """Delete disputes -> submissions -> assignments for a unit and commit transactionally."""
+    purged_assignments = 0
+    purged_submissions = 0
+    purged_disputes = 0
+    for a in assignments:
+        sub_ids = [row[0] for row in db.query(Submission.id).filter(Submission.assignment_id == a.id).all()]
+        if sub_ids:
+            purged_disputes += (
+                db.query(Dispute)
+                .filter(Dispute.submission_id.in_(sub_ids))
+                .delete(synchronize_session=False)
+            )
+            purged_submissions += (
+                db.query(Submission)
+                .filter(Submission.id.in_(sub_ids))
+                .delete(synchronize_session=False)
+            )
+        db.delete(a)
+        purged_assignments += 1
+    db.commit()
+    return {
+        "purged_unit": unit_id,
+        "purged_assignments": purged_assignments,
+        "purged_submissions": purged_submissions,
+        "purged_disputes": purged_disputes,
+    }
+
+
 @app.get("/api/teacher/disputes")
 def list_disputes(db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
     if teacher.role == "admin":
         disputes = db.query(Dispute).filter(Dispute.status == "open").all()
     else:
-        disputes = db.query(Dispute).filter(Dispute.status == "open").all()
+        disputes = (
+            db.query(Dispute)
+            .join(Submission, Dispute.submission_id == Submission.id)
+            .join(Assignment, Submission.assignment_id == Assignment.id)
+            .join(Class, Assignment.class_id == Class.id)
+            .filter(Dispute.status == "open", Class.teacher_id == teacher.id)
+            .all()
+        )
     result = []
     for d in disputes:
         student = db.query(Student).filter(Student.id == d.student_id).first()
@@ -341,12 +381,26 @@ def list_disputes(db: Session = Depends(get_db), teacher: Teacher = Depends(requ
 
 @app.post("/api/teacher/disputes/{dispute_id}/resolve")
 def resolve_dispute(dispute_id: int, response: str = Form(...), db: Session = Depends(get_db), teacher: Teacher = Depends(require_teacher)):
-    dispute = db.query(Dispute).filter(Dispute.id == dispute_id).first()
+    if teacher.role == "admin":
+        dispute = db.query(Dispute).filter(Dispute.id == dispute_id).first()
+    else:
+        dispute = (
+            db.query(Dispute)
+            .join(Submission, Dispute.submission_id == Submission.id)
+            .join(Assignment, Submission.assignment_id == Assignment.id)
+            .join(Class, Assignment.class_id == Class.id)
+            .filter(Dispute.id == dispute_id, Class.teacher_id == teacher.id)
+            .first()
+        )
     if not dispute:
         raise HTTPException(status_code=404, detail="Dispute not found")
     dispute.teacher_response = response
     dispute.status = "resolved"
     dispute.resolved_at = datetime.now(timezone.utc)
+    submission = db.query(Submission).filter(Submission.id == dispute.submission_id).first()
+    if submission:
+        submission.dispute_resolved = True
+        submission.dispute_teacher_response = response
     db.commit()
     return {"status": "resolved"}
 
@@ -359,10 +413,7 @@ def purge_unit(unit_id: str, db: Session = Depends(get_db), teacher: Teacher = D
         assignments = db.query(Assignment).filter(Assignment.unit_id == unit_id).all()
     else:
         assignments = db.query(Assignment).filter(Assignment.unit_id == unit_id, Assignment.teacher_id == teacher.id).all()
-    for a in assignments:
-        db.query(Submission).filter(Submission.assignment_id == a.id).delete()
-        db.delete(a)
-    return {"purged_unit": unit_id}
+    return _purge_assignments(db, assignments, unit_id)
 
 
 # --- Student: Join class ---
@@ -565,7 +616,7 @@ def admin_health(user: Teacher = Depends(require_admin)):
     }
     return {
         "status": "ok",
-        "database": "sqlite",
+        "database": engine.dialect.name,
         "ai_keys_configured": keys,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -679,10 +730,7 @@ def admin_list_disputes(user: Teacher = Depends(require_admin), db: Session = De
 @app.post("/api/admin/units/{unit_id}/purge")
 def admin_purge_unit(unit_id: str, user: Teacher = Depends(require_admin), db: Session = Depends(get_db)):
     assignments = db.query(Assignment).filter(Assignment.unit_id == unit_id).all()
-    for a in assignments:
-        db.query(Submission).filter(Submission.assignment_id == a.id).delete()
-        db.delete(a)
-    return {"purged_unit": unit_id}
+    return _purge_assignments(db, assignments, unit_id)
 
 
 # --- Health ---

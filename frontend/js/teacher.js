@@ -187,6 +187,7 @@ document.getElementById("createAssignmentForm").addEventListener("submit", async
   const title = document.getElementById("assignTitle").value;
   const class_id = parseInt(document.getElementById("assignClass").value);
   const text_id = parseInt(document.getElementById("assignText").value);
+  const unit_id = document.getElementById("assignUnitId").value.trim();
   const socratic = document.getElementById("socraticQuestions").value || "[]";
   const reading = document.getElementById("readingCheckQuestions").value || "[]";
 
@@ -194,6 +195,9 @@ document.getElementById("createAssignmentForm").addEventListener("submit", async
   formData.append("title", title);
   formData.append("text_id", text_id);
   formData.append("class_id", class_id);
+  if (unit_id) {
+    formData.append("unit_id", unit_id);
+  }
   formData.append("socratic_questions", socratic);
   formData.append("reading_check_questions", reading);
 

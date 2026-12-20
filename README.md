@@ -17,31 +17,39 @@ A free, privacy-focused web app for AP Literature classes. Students read texts a
 
 ## Tech Stack
 
-- **Backend:** Python FastAPI + PostgreSQL (encrypted fields)
+- **Backend:** Python FastAPI + Neon PostgreSQL (free, non-expiring, encrypted fields)
 - **Frontend:** Vanilla HTML/CSS/JS + IndexedDB (offline support)
-- **AI:** Multi-provider free fallback (OpenRouter `:free` → Groq → Gemini → Hugging Face)
+- **AI:** Multi-provider free fallback (OpenRouter `openrouter/free` → Groq → Gemini → Hugging Face)
 - **PDF:** Client-side jsPDF
 - **Voice:** Browser Web Speech API / MediaRecorder
-- **Hosting:** Vercel (frontend) + Render (backend + database)
+- **Hosting:** Vercel (frontend) + Render (backend) + Neon (PostgreSQL)
 
 ## Deployment (Free)
 
-### Option A: Render + Vercel (Recommended)
+### Option A: Neon + Render + Vercel (Recommended, $0)
 
-#### 1. Backend on Render
+#### 1. Database on Neon (Free, Never Expires)
+
+Render's free Postgres expires after 30 days and deletes the entire database. Use **Neon (Free)** instead so teacher/admin accounts stay intact and you purge unit data only on your schedule:
+
+1. Create a free account at [Neon](https://neon.tech) (no credit card required)
+2. Create a **New Project** (e.g., `dej-ap-lit-db`), region: **US West (Oregon)** to match Render
+3. Click **Connect** and copy the connection string (starts with `postgresql://...` and includes `?sslmode=require`)
+   - *Tip: if `psycopg2` complains about `channel_binding=require`, remove `&channel_binding=require` and keep `?sslmode=require`.*
+
+#### 2. Backend on Render
 
 1. Create an account at [Render](https://render.com)
 2. Connect your GitHub repo: `https://github.com/ljanardhanan27/DEJ_AP_Lit.git`
-3. Create a **PostgreSQL database** named `dej-ap-lit-db` (free tier)
-4. Create a **Web Service** named `dej-ap-lit-backend`:
+3. Create a **Web Service** named `dej-ap-lit-backend` (Region: **Oregon**, Free tier):
    - Build command: `pip install -r backend/requirements.txt`
    - Start command: `cd backend && python main.py`
    - Runtime: Python
-5. Set environment variables in the Render dashboard:
+4. Set environment variables in the Render dashboard:
 
 | Variable | Value |
 |----------|-------|
-| `DATABASE_URL` | Link to `dej-ap-lit-db` → `connectionString` |
+| `DATABASE_URL` | Paste your Neon connection string (with `?sslmode=require`) |
 | `SECRET_KEY` | Generate locally: `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `ENCRYPTION_KEY` | Generate locally: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` (do **not** use `generateValue: true`) |
 | `CORS_ORIGINS` | Leave unset until Vercel deploys, then set to `https://your-app.vercel.app` (no trailing slash; empty string blocks all requests) |
@@ -51,32 +59,29 @@ A free, privacy-focused web app for AP Literature classes. Students read texts a
 | `HUGGINGFACE_API_KEY` | Get free key at https://huggingface.co |
 | `PORT` | `10000` |
 
-6. Deploy. Your backend URL will be: `https://dej-ap-lit-backend.onrender.com`
+5. Deploy. Your backend URL will be: `https://dej-ap-lit-backend.onrender.com`
 
-#### 2. Frontend on Vercel
+#### 3. Frontend on Vercel
 
 1. Create an account at [Vercel](https://vercel.com)
 2. Connect your GitHub repo
 3. Import the project — set Framework Preset to `Other` and leave Output Directory blank/default (`vercel.json` already routes `/(.*)` to `/frontend/$1`).
 4. The frontend JS files (`frontend/js/{app,teacher,student,admin}.js`) automatically use `http://localhost:8001` locally and `https://dej-ap-lit-backend.onrender.com` in production (update that URL if your Render service URL differs).
 
-#### 3. Create Admin Account
+#### 4. Create Admin Account
 
-After deployment, create the admin user directly in the database:
+After the Render backend finishes its first startup (which creates the tables automatically), open **Neon → SQL Editor** and run:
 
 ```sql
--- Connect to your Render PostgreSQL database, then:
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 INSERT INTO teachers (username, password_hash, role, email, created_at)
 VALUES ('admin', crypt('YOUR_STRONG_PASSWORD', gen_salt('bf')), 'admin', 'admin@dej.local', NOW());
 ```
 
-Or use a database client to connect to your Render DB and insert the admin user.
-
-#### 4. Keep Backend Awake (Optional Free Cron Ping)
+#### 5. Keep Backend Awake (Optional Free Cron Ping)
 
 Render's free tier spins down after 15 minutes of inactivity. Create a free GET job at [cron-job.org](https://cron-job.org) every 14 minutes pointing to:
-`https://dej-ap-lit-backend.onrender.com/api/health` (use `/api/health`, not `/health`).
+`https://dej-ap-lit-backend.onrender.com/api/health` (use `/api/health`, not `/health`). Because `/api/health` does not query the database, it keeps **Render** awake while letting **Neon** scale to zero and conserve its free compute hours.
 
 ### Option B: Local Development
 
@@ -118,7 +123,7 @@ Frontend runs at `http://localhost:8081`.
 $0 for teachers and students. All free tiers:
 - Vercel frontend: Free
 - Render backend: Free tier (spins down after 15 min inactivity, ~30s wake-up)
-- Render PostgreSQL: Free tier
+- Neon PostgreSQL: Free tier (never expires, 1 GB storage, 100 CU-hours/month)
 - AI providers: Free tiers via fallback chain
 
 ## License
