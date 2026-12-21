@@ -45,6 +45,128 @@ def sanitize_untrusted_text(value: Any, max_len: int = 3000) -> str:
     return text.strip()
 
 
+# ---------------------------------------------------------------------------
+# DEJ helper functions — formulatic, no AI calls.
+# ---------------------------------------------------------------------------
+
+_QUOTE_STATUS_VERIFIED = "verified"
+_QUOTE_STATUS_BOOK_REF = "book_ref"
+_QUOTE_STATUS_UNVERIFIED = "unverified"
+
+_MIN_QUOTE_LEN = 8
+_MAX_QUOTE_LEN = 450
+_MAX_QUOTE_PASSAGE_RATIO = 0.60  # a quote may be at most 60% of the passage
+
+_MIN_SUBSTANTIVE_WORDS = 12
+_MIN_SUBSTANTIVE_UNIQUE_WORDS = 6
+_REPEAT_SPAM_DOMINANCE = 0.50  # no single word may exceed this share of all words
+_VERBATIM_QUESTION_SHARE = 0.70  # question text may not exceed this share of the response
+
+
+def _normalize_text(value: str) -> str:
+    """Lowercase, strip control characters, collapse whitespace for substring matching."""
+    if value is None:
+        return ""
+    text = _CONTROL_CHARS_RE.sub("", str(value))
+    text = " ".join(text.split())
+    return text.strip().lower()
+
+
+def verify_quote_in_passage(quote: str, passage: str, page: str = "") -> dict:
+    """Check whether a student quote appears in the passage text.
+
+    Returns {"status": "verified"|"book_ref"|"unverified", "line": int|None}.
+
+    - verified: normalized quote is a substring of the passage, its length is in
+      [8, 450], and it is at most 60% of the passage. ``line`` is the 1-based
+      passage line where the quote first appears.
+    - book_ref: quote is a valid length but not found; a page reference was given.
+    - unverified: otherwise (not found, invalid length, or a passage dump).
+    """
+    quote_norm = _normalize_text(quote)
+    passage_norm = _normalize_text(passage)
+    q_len = len(quote_norm)
+    p_len = len(passage_norm)
+
+    # Length eligibility: too short to be meaningful, or too long / a passage dump.
+    if q_len < _MIN_QUOTE_LEN or q_len > _MAX_QUOTE_LEN:
+        return {"status": _QUOTE_STATUS_UNVERIFIED, "line": None}
+    if p_len > 0 and q_len > _MAX_QUOTE_PASSAGE_RATIO * p_len:
+        return {"status": _QUOTE_STATUS_UNVERIFIED, "line": None}
+
+    found = bool(quote_norm) and (quote_norm in passage_norm)
+
+    line: Optional[int] = None
+    if found:
+        for idx, line_text in enumerate(str(passage).split("\n"), start=1):
+            if quote_norm in _normalize_text(line_text):
+                line = idx
+                break
+
+    if found:
+        return {"status": _QUOTE_STATUS_VERIFIED, "line": line}
+    if page and str(page).strip():
+        return {"status": _QUOTE_STATUS_BOOK_REF, "line": None}
+    return {"status": _QUOTE_STATUS_UNVERIFIED, "line": None}
+
+
+def check_substantive_response(text: str, question: str = "") -> tuple[bool, str]:
+    """Gate DEJ dialogue responses on substance without any AI calls.
+
+    Returns (is_substantive, reason). Blocks responses that are empty, too short
+    (< 12 words), low-vocabulary (< 6 unique words), repeat spam, or a verbatim
+    copy of the question.
+    """
+    if text is None:
+        return (False, "empty response")
+    text_clean = str(text).strip()
+    if not text_clean:
+        return (False, "empty response")
+
+    words = text_clean.split()
+    if len(words) < _MIN_SUBSTANTIVE_WORDS:
+        return (
+            False,
+            f"response too short: {len(words)} words, need at least "
+            f"{_MIN_SUBSTANTIVE_WORDS}",
+        )
+
+    cleaned = [w.strip('.,!?;:"\'()[]{}').lower() for w in words]
+    cleaned = [w for w in cleaned if w]
+    unique = set(cleaned)
+    if len(unique) < _MIN_SUBSTANTIVE_UNIQUE_WORDS:
+        return (
+            False,
+            f"response lacks vocabulary variety: {len(unique)} unique words, "
+            f"need at least {_MIN_SUBSTANTIVE_UNIQUE_WORDS}",
+        )
+
+    # Repeat spam: a single word must not dominate the response.
+    from collections import Counter
+
+    counts = Counter(cleaned)
+    top_word, top_count = counts.most_common(1)[0]
+    if top_count / len(cleaned) > _REPEAT_SPAM_DOMINANCE:
+        return (
+            False,
+            f"repeat spam: '{top_word}' accounts for {top_count} of {len(cleaned)} words",
+        )
+
+    # Verbatim question copy: the question must not make up most of the response.
+    question_clean = str(question or "").strip()
+    if question_clean:
+        q_norm = _normalize_text(question_clean)
+        t_norm = _normalize_text(text_clean)
+        if q_norm:
+            occurrences = t_norm.count(q_norm)
+            if occurrences and (len(q_norm) * occurrences) >= (
+                _VERBATIM_QUESTION_SHARE * len(t_norm)
+            ):
+                return (False, "verbatim question copy: response repeats the question")
+
+    return (True, "substantive response")
+
+
 async def _call_openrouter(prompt: str, system_prompt: str, *, timeout=30.0, max_tokens: int = 1000) -> Optional[str]:
     if not OPENROUTER_API_KEY:
         return None
