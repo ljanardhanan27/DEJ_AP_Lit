@@ -26,6 +26,8 @@ from ai_providers import (
     evaluate_reading_check,
     generate_question_bank,
     generate_socratic_followup,
+    verify_quote_in_passage,
+    check_substantive_response,
 )
 from pdf_utils import extract_text_from_upload
 from auth import (
@@ -472,6 +474,126 @@ def _strip_answer_key(questions: Any) -> List[Dict[str, Any]]:
         cq.pop("correct_index", None)
         cleaned.append(cq)
     return cleaned
+
+
+# --- DEJ formulatic scoring helpers (no AI calls) ---
+
+def _voice_ann_dict(submission: Submission) -> dict:
+    """Return the decrypted voice_annotations dict for a submission, or {}."""
+    if not submission.voice_annotations:
+        return {}
+    try:
+        val = json.loads(decrypt_value(submission.voice_annotations))
+        return val if isinstance(val, dict) else {}
+    except Exception:
+        return {}
+
+
+def _json_list_field(submission: Submission, field: str) -> list:
+    """Return a decrypted JSON list field from a submission, or []."""
+    raw = getattr(submission, field, None)
+    if not raw:
+        return []
+    try:
+        val = json.loads(decrypt_value(raw))
+        return val if isinstance(val, list) else []
+    except Exception:
+        return []
+
+
+def _compute_dej_breakdown(submission: Submission, passage_text: str) -> dict:
+    """Formulatic DEJ score (0..9) and accountability signals.
+
+    - DEJ annotations + quotes: up to 6 pts
+        * verified/book-ref quotes (substring check via verify_quote_in_passage): up to 3
+        * annotations with substantive text: up to 3
+    - DEJ reflection quality: up to 3 pts
+        * substantive student dialogue turns (check_substantive_response): up to 3
+    """
+    quotes = _json_list_field(submission, "quotes")
+    annotations = _json_list_field(submission, "annotations")
+    dialogue = _json_list_field(submission, "dialogue_turns")
+
+    verified_quote_count = 0
+    book_quote_count = 0
+    for q in quotes:
+        if not isinstance(q, dict):
+            continue
+        res = verify_quote_in_passage(str(q.get("quote", "")), passage_text, str(q.get("page", "")))
+        status = res.get("status")
+        if status == "verified":
+            verified_quote_count += 1
+        elif status == "book_ref":
+            book_quote_count += 1
+
+    annotation_substance = 0
+    for a in annotations:
+        if isinstance(a, dict) and str(a.get("annotation", "")).strip():
+            annotation_substance += 1
+
+    voice_turn_count = 0
+    substantive_turns = 0
+    for t in dialogue:
+        if not isinstance(t, dict) or t.get("speaker") != "student":
+            continue
+        voice_turn_count += 1
+        ok, _ = check_substantive_response(str(t.get("response", "")), str(t.get("question", "")))
+        if ok:
+            substantive_turns += 1
+
+    quote_score = min(3, verified_quote_count + book_quote_count)
+    annotation_score = min(3, annotation_substance)
+    reflection_score = min(3, substantive_turns)
+    dej_score = quote_score + annotation_score + reflection_score  # 0..9
+
+    return {
+        "dej_score": dej_score,
+        "quote_score": quote_score,
+        "annotation_score": annotation_score,
+        "reflection_score": reflection_score,
+        "verified_quote_count": verified_quote_count,
+        "book_quote_count": book_quote_count,
+        "annotation_count": len(annotations),
+        "voice_turn_count": voice_turn_count,
+        "substantive_turns": substantive_turns,
+    }
+
+
+def _compute_flags(submission: Submission) -> dict:
+    """Paste/edit accountability flags (heuristic, no AI).
+
+    paste: any single student-entered text block (dialogue response, annotation, quote)
+           exceeds 2000 characters (suggests pasted content).
+    edit: the student took 2 or more dialogue turns (evidence of revision across turns).
+    """
+    dialogue = _json_list_field(submission, "dialogue_turns")
+    annotations = _json_list_field(submission, "annotations")
+    quotes = _json_list_field(submission, "quotes")
+
+    texts: list[str] = []
+    for t in dialogue:
+        if isinstance(t, dict) and t.get("speaker") == "student":
+            texts.append(str(t.get("response", "")))
+    for a in annotations:
+        if isinstance(a, dict):
+            texts.append(str(a.get("annotation", "")))
+    for q in quotes:
+        if isinstance(q, dict):
+            texts.append(str(q.get("quote", "")))
+
+    paste = any(len(t) > 2000 for t in texts)
+    student_turns = sum(1 for t in dialogue if isinstance(t, dict) and t.get("speaker") == "student")
+    edit = student_turns >= 2
+    return {"paste": paste, "edit": edit}
+
+
+def _aware_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalize a stored datetime to timezone-aware UTC (SQLite stores naive datetimes)."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
 # --- Auth Dependencies (Strict Role Separation) ---
@@ -1065,6 +1187,18 @@ def get_submissions(assignment_id: int, db: Session = Depends(get_db), teacher: 
     result = []
     for s in submissions:
         student = db.query(Student).filter(Student.id == s.student_id).first()
+        voice_ann = _voice_ann_dict(s)
+        assignment_obj = db.query(Assignment).filter(Assignment.id == s.assignment_id).first()
+        text_obj = db.query(ReadingText).filter(ReadingText.id == assignment_obj.text_id).first() if assignment_obj else None
+        passage_text = text_obj.get_content() if text_obj else ""
+        breakdown = _compute_dej_breakdown(s, passage_text)
+        flags = _compute_flags(s)
+        quiz_info = voice_ann.get("quiz")
+        mcq_score = int(quiz_info.get("points_awarded", 0)) if isinstance(quiz_info, dict) else 0
+        submitted_info = voice_ann.get("submitted")
+        now = datetime.now(timezone.utc)
+        finished_at = _aware_utc(s.completed_at or s.created_at)
+        elapsed_seconds = int((now - finished_at).total_seconds()) if finished_at else 0
         result.append({
             "id": s.id,
             "student_anonymous_id": student.anonymous_id if student else "",
@@ -1074,6 +1208,16 @@ def get_submissions(assignment_id: int, db: Session = Depends(get_db), teacher: 
             "created_at": s.created_at.isoformat() if s.created_at else None,
             "dispute_message": s.dispute_message,
             "dispute_resolved": s.dispute_resolved,
+            # Accountability fields (Task 5)
+            "chosen_path": voice_ann.get("chosen_path"),
+            "mcq_score": mcq_score,
+            "verified_quote_count": breakdown["verified_quote_count"],
+            "book_quote_count": breakdown["book_quote_count"],
+            "voice_turn_count": breakdown["voice_turn_count"],
+            "elapsed_seconds": elapsed_seconds,
+            "flags": flags,
+            "seminar_question": voice_ann.get("seminar_question"),
+            "submitted_at": submitted_info.get("at") if isinstance(submitted_info, dict) else None,
         })
     return result
 
@@ -1090,18 +1234,223 @@ def export_csv(assignment_id: int, db: Session = Depends(get_db), teacher: Teach
     submissions = db.query(Submission).filter(Submission.assignment_id == assignment_id).all()
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["Student ID", "Status", "AI Confidence Score", "Final Grade", "Completed At"])
+    writer.writerow([
+        "Student ID", "Status", "Final Grade", "DEJ Score", "MCQ Score",
+        "Verified Quotes", "Book Ref Quotes", "Voice Turns", "Elapsed Seconds",
+        "Flags", "Seminar Question", "Completed At",
+    ])
     for s in submissions:
         student = db.query(Student).filter(Student.id == s.student_id).first()
+        voice_ann = _voice_ann_dict(s)
+        assignment_obj = db.query(Assignment).filter(Assignment.id == s.assignment_id).first()
+        text_obj = db.query(ReadingText).filter(ReadingText.id == assignment_obj.text_id).first() if assignment_obj else None
+        passage_text = text_obj.get_content() if text_obj else ""
+        breakdown = _compute_dej_breakdown(s, passage_text)
+        flags = _compute_flags(s)
+        quiz_info = voice_ann.get("quiz")
+        mcq_score = int(quiz_info.get("points_awarded", 0)) if isinstance(quiz_info, dict) else 0
+        now = datetime.now(timezone.utc)
+        finished_at = _aware_utc(s.completed_at or s.created_at)
+        elapsed_seconds = int((now - finished_at).total_seconds()) if finished_at else 0
         writer.writerow([
             _csv_safe(student.anonymous_id if student else ""),
             _csv_safe(s.status),
-            _csv_safe("" if s.ai_confidence_score is None else s.ai_confidence_score),
             _csv_safe("" if s.final_grade is None else s.final_grade),
+            _csv_safe(breakdown["dej_score"]),
+            _csv_safe(mcq_score),
+            _csv_safe(breakdown["verified_quote_count"]),
+            _csv_safe(breakdown["book_quote_count"]),
+            _csv_safe(breakdown["voice_turn_count"]),
+            _csv_safe(elapsed_seconds),
+            _csv_safe(json.dumps(flags)),
+            _csv_safe(voice_ann.get("seminar_question", "")),
             _csv_safe(s.completed_at.isoformat() if s.completed_at else ""),
         ])
 
     return {"csv": output.getvalue()}
+
+
+# --- Teacher: submission DEJ detail (paired DEJ + MCQ + accountability) ---
+
+def _teacher_owns_submission(db: Session, teacher: Teacher, submission: Submission) -> Optional[Assignment]:
+    """Return the assignment if the teacher (or admin) owns the submission's class, else None."""
+    assignment = db.query(Assignment).filter(Assignment.id == submission.assignment_id).first()
+    if not assignment:
+        return None
+    if teacher.role == "admin":
+        return assignment
+    cls = db.query(Class).filter(Class.id == assignment.class_id, Class.teacher_id == teacher.id).first()
+    if not cls:
+        return None
+    return assignment
+
+
+@app.get("/api/teacher/submissions/{submission_id}/dej")
+def get_submission_dej(
+    submission_id: int,
+    db: Session = Depends(get_db),
+    teacher: Teacher = Depends(require_teacher),
+):
+    """Inline paired DEJ content + MCQ score + accountability signals for one submission.
+    Teacher-only, IDOR-protected by class ownership."""
+    submission = db.query(Submission).filter(Submission.id == submission_id).first()
+    if not submission:
+        raise HTTPException(status_code=404, detail="Submission not found")
+    assignment = _teacher_owns_submission(db, teacher, submission)
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Submission not found")
+
+    text_obj = db.query(ReadingText).filter(ReadingText.id == assignment.text_id).first()
+    passage_text = text_obj.get_content() if text_obj else ""
+    breakdown = _compute_dej_breakdown(submission, passage_text)
+    flags = _compute_flags(submission)
+    voice_ann = _voice_ann_dict(submission)
+    student = db.query(Student).filter(Student.id == submission.student_id).first()
+    quiz_info = voice_ann.get("quiz")
+    submitted_info = voice_ann.get("submitted")
+    now = datetime.now(timezone.utc)
+    finished_at = _aware_utc(submission.completed_at or submission.created_at)
+    elapsed_seconds = int((now - finished_at).total_seconds()) if finished_at else 0
+
+    return {
+        "id": submission.id,
+        "student_anonymous_id": student.anonymous_id if student else "",
+        "assignment_id": submission.assignment_id,
+        "status": submission.status,
+        "final_grade": submission.final_grade,
+        "chosen_path": voice_ann.get("chosen_path"),
+        "mcq_score": int(quiz_info.get("points_awarded", 0)) if isinstance(quiz_info, dict) else 0,
+        "verified_quote_count": breakdown["verified_quote_count"],
+        "book_quote_count": breakdown["book_quote_count"],
+        "voice_turn_count": breakdown["voice_turn_count"],
+        "elapsed_seconds": elapsed_seconds,
+        "flags": flags,
+        "seminar_question": voice_ann.get("seminar_question"),
+        "submitted_at": submitted_info.get("at") if isinstance(submitted_info, dict) else None,
+        "dej": {
+            "reading_check_answers": _json_list_field(submission, "reading_check_answers"),
+            "annotations": _json_list_field(submission, "annotations"),
+            "quotes": _json_list_field(submission, "quotes"),
+            "dialogue_turns": _json_list_field(submission, "dialogue_turns"),
+        },
+        "breakdown": breakdown,
+        "quiz": quiz_info if isinstance(quiz_info, dict) else None,
+    }
+
+
+# --- Teacher: grade override (1..10) ---
+
+@app.post("/api/teacher/submissions/{submission_id}/grade")
+def override_grade(
+    submission_id: int,
+    grade: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+    teacher: Teacher = Depends(require_teacher),
+):
+    """Teacher overrides the final grade to an integer in 1..10. IDOR-protected."""
+    submission = db.query(Submission).filter(Submission.id == submission_id).first()
+    if not submission:
+        raise HTTPException(status_code=404, detail="Submission not found")
+    assignment = _teacher_owns_submission(db, teacher, submission)
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Submission not found")
+
+    if grade is None or not str(grade).strip():
+        raise HTTPException(status_code=400, detail="Grade is required")
+    try:
+        grade_int = int(str(grade).strip())
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Grade must be an integer between 1 and 10")
+    if not (1 <= grade_int <= 10):
+        raise HTTPException(status_code=400, detail="Grade must be an integer between 1 and 10")
+
+    now = datetime.now(timezone.utc)
+    voice_ann = _voice_ann_dict(submission)
+    voice_ann["grade_override"] = {
+        "by": "teacher",
+        "grade": grade_int,
+        "at": int(now.timestamp() * 1000),
+    }
+    submission.voice_annotations = encrypt_value(json.dumps(voice_ann))
+    submission.final_grade = grade_int
+    if not submission.completed_at:
+        submission.completed_at = now
+    db.commit()
+
+    return {
+        "id": submission.id,
+        "final_grade": grade_int,
+        "overridden": True,
+    }
+
+
+# --- Teacher: seminar sheet (aggregated anonymous student seminar questions + themes) ---
+
+_STOPWORDS = {
+    "the", "a", "an", "and", "or", "but", "if", "then", "else", "when", "at", "from",
+    "by", "of", "in", "on", "for", "with", "about", "into", "through", "during",
+    "is", "are", "was", "were", "be", "been", "being", "have", "has", "had", "do",
+    "does", "did", "will", "would", "could", "should", "may", "might", "must", "can",
+    "this", "that", "these", "those", "it", "its", "they", "them", "their", "what",
+    "how", "why", "who", "whom", "which", "where", "when", "does", "students",
+}
+
+
+def _theme_words(text: str) -> list[str]:
+    """Formulatic theme keywords (no AI): lowercase words longer than 3 chars, not stopwords."""
+    words = [w.strip(".,!?;:\"'()[]{}").lower() for w in str(text).split()]
+    words = [w for w in words if len(w) > 3 and w not in _STOPWORDS]
+    return words
+
+
+@app.get("/api/teacher/assignments/{assignment_id}/seminar-sheet")
+def seminar_sheet(
+    assignment_id: int,
+    db: Session = Depends(get_db),
+    teacher: Teacher = Depends(require_teacher),
+):
+    """Aggregated anonymous student seminar questions and formulatic themes."""
+    if teacher.role == "admin":
+        assignment = db.query(Assignment).filter(Assignment.id == assignment_id).first()
+    else:
+        assignment = (
+            db.query(Assignment)
+            .filter(Assignment.id == assignment_id, Assignment.teacher_id == teacher.id)
+            .first()
+        )
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+
+    submissions = db.query(Submission).filter(Submission.assignment_id == assignment_id).all()
+    students = []
+    theme_counts: dict[str, int] = {}
+    for s in submissions:
+        student = db.query(Student).filter(Student.id == s.student_id).first()
+        voice_ann = _voice_ann_dict(s)
+        sq = voice_ann.get("seminar_question")
+        if not sq or not str(sq).strip():
+            continue
+        sq_clean = str(sq).strip()
+        students.append({
+            "anonymous_id": student.anonymous_id if student else "",
+            "seminar_question": sq_clean,
+            "final_grade": s.final_grade,
+            "chosen_path": voice_ann.get("chosen_path"),
+        })
+        for word in _theme_words(sq_clean):
+            theme_counts[word] = theme_counts.get(word, 0) + 1
+
+    themes = [
+        {"theme": word, "count": count}
+        for word, count in sorted(theme_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ][:10]
+
+    return {
+        "assignment_id": assignment_id,
+        "student_count": len(students),
+        "students": students,
+        "themes": themes,
+    }
 
 
 # --- Teacher: Disputes ---
@@ -1887,6 +2236,88 @@ def submit_quiz(
     }
 
 
+# --- Student: Final submit — lock DEJ + quiz into a formulatic grade ---
+
+@app.post("/api/student/submissions/{submission_id}/submit")
+def submit_submission(
+    submission_id: int,
+    seminar_question: Optional[str] = Form(None),
+    anonymous_id: Optional[str] = Form(None),
+    student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Finalize a submission: validate DEJ completion + path, compute formulatic
+    grade (DEJ up to 9 + quiz pass 1 = 10 max), elapsed_seconds, paste/edit
+    flags, and lock status='completed'. Idempotent: re-submit returns the same
+    locked grade."""
+    _verify_optional_anonymous_id(student, anonymous_id)
+
+    submission = db.query(Submission).filter(
+        Submission.id == submission_id,
+        Submission.student_id == student.id,
+    ).first()
+    if not submission:
+        raise HTTPException(status_code=404, detail="Submission not found")
+
+    assignment = db.query(Assignment).filter(Assignment.id == submission.assignment_id).first()
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    if student.class_id != assignment.class_id:
+        raise HTTPException(status_code=403, detail="Not in this class")
+
+    # DEJ must be submitted (dialogue complete) before final submission.
+    if submission.status != "completed":
+        raise HTTPException(status_code=409, detail="DEJ must be submitted before final submission")
+
+    voice_ann = _voice_ann_dict(submission)
+    chosen_path = voice_ann.get("chosen_path")
+    if not chosen_path:
+        raise HTTPException(status_code=400, detail="Choose a path before submitting")
+
+    # Passage text for quote verification (substring check).
+    text_obj = db.query(ReadingText).filter(ReadingText.id == assignment.text_id).first()
+    passage_text = text_obj.get_content() if text_obj else ""
+
+    breakdown = _compute_dej_breakdown(submission, passage_text)
+    flags = _compute_flags(submission)
+
+    quiz_info = voice_ann.get("quiz")
+    quiz_points = 1 if (isinstance(quiz_info, dict) and bool(quiz_info.get("passed"))) else 0
+
+    dej_score = int(breakdown["dej_score"])
+    total = min(10, dej_score + quiz_points)  # DEJ up to 9 + quiz 1 = 10 max
+
+    now = datetime.now(timezone.utc)
+    started_at = _aware_utc(submission.created_at)
+    elapsed_seconds = int((now - started_at).total_seconds()) if started_at else 0
+
+    # Idempotent: store the locked submit result; re-submit returns the same grade.
+    voice_ann["submitted"] = {
+        "at": int(now.timestamp() * 1000),
+        "grade": total,
+        "elapsed_seconds": elapsed_seconds,
+        "flags": flags,
+    }
+    if seminar_question and str(seminar_question).strip():
+        voice_ann["seminar_question"] = CONTROL_CHARS_RE.sub("", str(seminar_question)).strip()[:1000]
+    submission.voice_annotations = encrypt_value(json.dumps(voice_ann))
+    submission.final_grade = total
+    if not submission.completed_at:
+        submission.completed_at = now
+    db.commit()
+
+    return {
+        "status": "completed",
+        "final_grade": total,
+        "dej_score": dej_score,
+        "quiz_points": quiz_points,
+        "elapsed_seconds": elapsed_seconds,
+        "flags": flags,
+        "breakdown": breakdown,
+        "chosen_path": chosen_path,
+    }
+
+
 # --- Student: Submit dispute ---
 
 @app.post("/api/student/submissions/{submission_id}/dispute")
@@ -1907,6 +2338,15 @@ def submit_dispute(
         raise HTTPException(status_code=404, detail="Submission not found")
 
     clean_message = _validate_non_empty_str(message, "Dispute message", 2000)
+
+    # Max 1 open dispute per submission: a second open dispute conflicts (409).
+    existing_open = (
+        db.query(Dispute)
+        .filter(Dispute.submission_id == submission.id, Dispute.status == "open")
+        .first()
+    )
+    if existing_open:
+        raise HTTPException(status_code=409, detail="Only one open dispute is allowed per submission")
 
     # Students cannot alter final_grade, ai_confidence_score, status, or dispute_resolved
     submission.dispute_message = clean_message

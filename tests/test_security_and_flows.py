@@ -1202,6 +1202,288 @@ class TestSecurityAndFlows(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 200, r.text)
 
+    # ---------- 8. Task 5: submit, dispute limit, teacher trust tools ----------
+    def _complete_dej_flow(self, student_h, assign_id):
+        """Start, reading check, 4 substantive dialogue turns -> status completed."""
+        sub_id = self.client.post(f"/api/student/assignments/{assign_id}/start", headers=student_h).json()["id"]
+        self.client.post(
+            f"/api/student/submissions/{sub_id}/reading-check",
+            data={"answers": json.dumps([{"question": "Q", "answer": "A"}])},
+            headers=student_h,
+        )
+        for i in range(4):
+            self.client.post(
+                f"/api/student/submissions/{sub_id}/dialogue",
+                data={"turn": json.dumps({"response": f"Victor seems exhausted by his work on this dreary November night and it reveals his ambition {i}."})},
+                headers=student_h,
+            )
+        return sub_id
+
+    def _add_verified_dej(self, sub_id, stu_h):
+        """Add 3 verified quotes + 3 substantive annotations against the seeded passage."""
+        passage = "It was on a dreary night of November that I beheld the accomplishment of my toils."
+        quotes = ["dreary night of November", "accomplishment of my toils", "beheld the accomplishment"]
+        for q in quotes:
+            self.client.post(
+                f"/api/student/submissions/{sub_id}/quote",
+                data={"quote": json.dumps({"quote": q, "page": "1"})},
+                headers=stu_h,
+            )
+        annots = [
+            "Victor is exhausted by his work on this dreary night.",
+            "The dreary night sets a grim and grim mood.",
+            "His ambition drives him to toil through the night.",
+        ]
+        for a in annots:
+            self.client.post(
+                f"/api/student/submissions/{sub_id}/annotation",
+                data={"annotation": json.dumps({"annotation": a, "quote": "dreary night", "page": "1"})},
+                headers=stu_h,
+            )
+        return passage
+
+    def _quiz_correct_answers(self, sub_id):
+        db = database.SessionLocal()
+        try:
+            sub = db.query(models.Submission).filter(models.Submission.id == sub_id).first()
+            va = json.loads(encryption.decrypt_value(sub.voice_annotations))
+            return {m["id"]: m["correct_display_index"] for m in va["subset"]["mcqs"]}
+        finally:
+            db.close()
+
+    # ---------- submit endpoint ----------
+    def test_student_submit_requires_dej_completed(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=stu_h).json()["id"]
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        r = self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_h)
+        self.assertEqual(r.status_code, 409, r.text)
+
+    def test_student_submit_requires_path_chosen(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        # status completed but no path chosen
+        r = self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_h)
+        self.assertEqual(r.status_code, 400, r.text)
+
+    def test_student_submit_computes_formulatic_grade_and_locks(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self._add_verified_dej(sub_id, stu_h)
+        correct = self._quiz_correct_answers(sub_id)
+        answers = [{"id": qid, "answer_index": idx} for qid, idx in correct.items()]
+        self.client.post(f"/api/student/submissions/{sub_id}/quiz", data={"answers": json.dumps(answers)}, headers=stu_h)
+        r = self.client.post(
+            f"/api/student/submissions/{sub_id}/submit",
+            data={"seminar_question": "What does the dreary night signify about Victor?"},
+            headers=stu_h,
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["status"], "completed")
+        self.assertEqual(data["final_grade"], 10)  # DEJ 9 + quiz 1
+        self.assertEqual(data["dej_score"], 9)
+        self.assertEqual(data["quiz_points"], 1)
+        self.assertIsInstance(data["elapsed_seconds"], int)
+        self.assertGreaterEqual(data["elapsed_seconds"], 0)
+        self.assertIn("paste", data["flags"])
+        self.assertIn("edit", data["flags"])
+        # Locked / idempotent: re-submit returns the same grade
+        r2 = self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_h)
+        self.assertEqual(r2.json()["final_grade"], 10)
+
+    def test_student_submit_without_quiz_caps_at_nine(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self._add_verified_dej(sub_id, stu_h)
+        r = self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["final_grade"], 9)  # DEJ 9 + quiz 0
+        self.assertEqual(data["dej_score"], 9)
+        self.assertEqual(data["quiz_points"], 0)
+
+    def test_student_submit_quiz_fails_no_point(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self._add_verified_dej(sub_id, stu_h)
+        correct = self._quiz_correct_answers(sub_id)
+        answers = [{"id": qid, "answer_index": (idx + 1) % 4} for qid, idx in correct.items()]
+        self.client.post(f"/api/student/submissions/{sub_id}/quiz", data={"answers": json.dumps(answers)}, headers=stu_h)
+        r = self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["final_grade"], 9)  # DEJ 9 + quiz 0
+        self.assertEqual(data["quiz_points"], 0)
+
+    def test_student_submit_cross_student_404(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu_a, stu_a_h = self._join_student(cls["class_code"])
+        stu_b, stu_b_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_a_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_a_h)
+        r = self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_b_h)
+        self.assertEqual(r.status_code, 404, r.text)
+
+    # ---------- dispute max 1 open ----------
+    def test_dispute_max_one_open_409_on_second(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.assertEqual(
+            self.client.post(f"/api/student/submissions/{sub_id}/dispute", data={"message": "First dispute"}, headers=stu_h).status_code,
+            200,
+        )
+        r = self.client.post(f"/api/student/submissions/{sub_id}/dispute", data={"message": "Second dispute"}, headers=stu_h)
+        self.assertEqual(r.status_code, 409, r.text)
+
+    def test_dispute_after_resolve_can_open_new(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/dispute", data={"message": "First dispute"}, headers=stu_h)
+        disputes = self.client.get("/api/teacher/disputes", headers=t_h).json()
+        self.assertEqual(len(disputes), 1)
+        self.client.post(
+            f"/api/teacher/disputes/{disputes[0]['id']}/resolve",
+            data={"response": "Noted, thank you."},
+            headers=t_h,
+        )
+        r = self.client.post(f"/api/student/submissions/{sub_id}/dispute", data={"message": "Second dispute"}, headers=stu_h)
+        self.assertEqual(r.status_code, 200, r.text)
+
+    # ---------- teacher submissions accountability fields ----------
+    def test_teacher_submissions_accountability_fields(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self._add_verified_dej(sub_id, stu_h)
+        correct = self._quiz_correct_answers(sub_id)
+        answers = [{"id": qid, "answer_index": idx} for qid, idx in correct.items()]
+        self.client.post(f"/api/student/submissions/{sub_id}/quiz", data={"answers": json.dumps(answers)}, headers=stu_h)
+        self.client.post(
+            f"/api/student/submissions/{sub_id}/submit",
+            data={"seminar_question": "Isolation and ambition in Victor's choices."},
+            headers=stu_h,
+        )
+        subs = self.client.get(f"/api/teacher/assignments/{assign['id']}/submissions", headers=t_h).json()
+        self.assertEqual(len(subs), 1)
+        s = subs[0]
+        self.assertEqual(s["chosen_path"], "typed")
+        self.assertIsInstance(s["mcq_score"], int)
+        self.assertIsInstance(s["verified_quote_count"], int)
+        self.assertIsInstance(s["book_quote_count"], int)
+        self.assertIsInstance(s["voice_turn_count"], int)
+        self.assertIsInstance(s["elapsed_seconds"], int)
+        self.assertGreaterEqual(s["voice_turn_count"], 4)
+        self.assertIn("paste", s["flags"])
+        self.assertIn("edit", s["flags"])
+        self.assertEqual(s["seminar_question"], "Isolation and ambition in Victor's choices.")
+
+    # ---------- teacher DEJ detail endpoint ----------
+    def test_teacher_dej_endpoint_inline_paired(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self._add_verified_dej(sub_id, stu_h)
+        self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_h)
+        r = self.client.get(f"/api/teacher/submissions/{sub_id}/dej", headers=t_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["id"], sub_id)
+        self.assertIsInstance(data["dej"]["quotes"], list)
+        self.assertIsInstance(data["dej"]["dialogue_turns"], list)
+        self.assertIsInstance(data["mcq_score"], int)
+        self.assertIsInstance(data["verified_quote_count"], int)
+        self.assertEqual(data["chosen_path"], "typed")
+        self.assertIn("flags", data)
+        # correct_index / correct_display_index must never leak to teacher dej? (teacher may see, but student payloads never)
+        self.assertNotIn("correct_index", data.get("dej", {}).get("quotes", [{}])[0]) if data.get("dej", {}).get("quotes") else True
+        # IDOR: other teacher cannot access
+        t_b_h, *_ = self._seed_teacher_class_text_assignment("teacher_dej_b", "unit-dej-b")
+        self.assertEqual(self.client.get(f"/api/teacher/submissions/{sub_id}/dej", headers=t_b_h).status_code, 404)
+
+    # ---------- teacher grade override ----------
+    def test_teacher_grade_override_one_to_ten(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_h)
+        r = self.client.post(f"/api/teacher/submissions/{sub_id}/grade", data={"grade": "4"}, headers=t_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["final_grade"], 4)
+        subs = self.client.get(f"/api/teacher/assignments/{assign['id']}/submissions", headers=t_h).json()
+        self.assertEqual(subs[0]["final_grade"], 4)
+
+    def test_teacher_grade_override_out_of_range(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_h)
+        for grade in ("0", "11", "abc", "-1", ""):
+            r = self.client.post(f"/api/teacher/submissions/{sub_id}/grade", data={"grade": grade}, headers=t_h)
+            self.assertEqual(r.status_code, 400, f"grade {grade!r}: {r.status_code} {r.text}")
+
+    def test_teacher_grade_override_idor(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        t_b_h, *_ = self._seed_teacher_class_text_assignment("teacher_grade_b", "unit-grade-b")
+        r = self.client.post(f"/api/teacher/submissions/{sub_id}/grade", data={"grade": "5"}, headers=t_b_h)
+        self.assertEqual(r.status_code, 404, r.text)
+
+    # ---------- seminar-sheet ----------
+    def test_seminar_sheet_anonymous_questions_and_themes(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self.client.post(
+            f"/api/student/submissions/{sub_id}/submit",
+            data={"seminar_question": "How does isolation shape Victor's choices?"},
+            headers=stu_h,
+        )
+        r = self.client.get(f"/api/teacher/assignments/{assign['id']}/seminar-sheet", headers=t_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["student_count"], 1)
+        self.assertEqual(len(data["students"]), 1)
+        self.assertEqual(data["students"][0]["seminar_question"], "How does isolation shape Victor's choices?")
+        self.assertIsInstance(data["themes"], list)
+        # IDOR: other teacher cannot access
+        t_b_h, *_ = self._seed_teacher_class_text_assignment("teacher_sem_b", "unit-sem-b")
+        self.assertEqual(self.client.get(f"/api/teacher/assignments/{assign['id']}/seminar-sheet", headers=t_b_h).status_code, 404)
+
+    # ---------- enhanced export-csv ----------
+    def test_export_csv_accountability_columns(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self.client.post(f"/api/student/submissions/{sub_id}/submit", data={"seminar_question": "Theme?"}, headers=stu_h)
+        exp = self.client.get(f"/api/teacher/assignments/{assign['id']}/export-csv", headers=t_h)
+        self.assertEqual(exp.status_code, 200, exp.text)
+        rows = list(csv.reader(io.StringIO(exp.json()["csv"])))
+        header = rows[0]
+        for col in (
+            "Student ID", "Status", "Final Grade", "DEJ Score", "MCQ Score",
+            "Verified Quotes", "Book Ref Quotes", "Voice Turns", "Elapsed Seconds",
+            "Flags", "Seminar Question", "Completed At",
+        ):
+            self.assertIn(col, header, f"Missing column {col!r} in {header}")
+
     # ---------- 7. Rate Limiting (run last) ----------
     def test_z_rate_limiting_triggers_429(self):
         codes = []
