@@ -1,4 +1,6 @@
-/* Student Reading Room logic — Bearer student_token JWT, XSS-safe DOM builders, zero double-submit bugs. */
+/* Student DEJ workspace — Bearer student_token JWT, XSS-safe DOM builders,
+   voice dictation (SpeechRecognition), TTS read-aloud, MCQ cards, highlight-to-cite,
+   Review & Submit DEJ modal, quiz, draft auto-save. No correct_index ever reaches the client UI. */
 (function () {
   "use strict";
 
@@ -17,7 +19,6 @@
     renderLiteraryQuip,
     portalUrl,
     clearAuth,
-    statusLabel,
     sanitizeFilename,
   } = window.DEJ;
 
@@ -76,16 +77,31 @@
   // --- State ---
   let currentAssignment = null;
   let currentSubmission = null;
+  let chosenPath = null; // "voice_2" | "typed" | null
+  let assignedSubset = { open: [], mcqs: [] }; // from choose-path (answer key stripped)
+  let mcqAnswers = {}; // qid -> selected option index
+  let openResponses = {}; // qid -> response text
   let dialogueTurns = [];
   let savedAnnotations = [];
   let savedQuotes = [];
-  let savedVoiceNotes = [];
   let dialogueTurnCount = 0;
   let selectedQuote = "";
+  let selectedQuotePage = "";
   let currentTextContent = "";
-  let mouseupBound = false;
+  let quizTaken = false;
+  let quizResult = null;
+  let autoSaveTimer = null;
+  let lastSavedPayload = null;
 
-  // --- IndexedDB for local voice/draft convenience ---
+  // TTS / voice dictation state
+  let ttsEnabled = false; // OFF by default
+  let ttsUtterance = null;
+  let recognition = null;
+  let isDictating = false;
+  let dictationTarget = null; // element to receive transcript
+  let currentTranscript = "";
+
+  // --- IndexedDB for local draft auto-save ---
   const DB_NAME = "DEJApp";
   const DB_VERSION = 1;
 
@@ -119,31 +135,88 @@
     }
   }
 
+  // Debounced auto-save on every edit
+  function autoSave() {
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      const payload = {
+        chosenPath,
+        assignedSubset,
+        mcqAnswers,
+        openResponses,
+        selectedQuote,
+        selectedQuotePage,
+        annotationText: document.getElementById("annotationText")
+          ? document.getElementById("annotationText").value : "",
+        quotePage: document.getElementById("quotePage")
+          ? document.getElementById("quotePage").value : "",
+        transcript: currentTranscript,
+      };
+      const payloadStr = JSON.stringify(payload);
+      if (payloadStr === lastSavedPayload) return;
+      lastSavedPayload = payloadStr;
+      saveDraft("workspace", payload);
+    }, 800);
+  }
+
+  async function restoreDraft() {
+    try {
+      const db = await openDB();
+      const tx = db.transaction("drafts", "readonly");
+      const req = tx.objectStore("drafts").get(
+        `${anonymousId}_${currentAssignment ? currentAssignment.id : "general"}_workspace`
+      );
+      return new Promise((resolve) => {
+        req.onsuccess = () => resolve(req.result ? req.result.data : null);
+        req.onerror = () => resolve(null);
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
   // --- Progress panel ---
   function updateProgress() {
     const status = currentSubmission ? currentSubmission.status : "started";
-    document.getElementById("progressReading").textContent =
-      status === "dialogue" || status === "completed" || status === "reading_check" ? "Done" : "Pending";
-    document.getElementById("progressDialogue").textContent = `${dialogueTurnCount}/4`;
-    document.getElementById("progressAnnotations").textContent = String(savedAnnotations.length);
+    document.getElementById("progressPath").textContent = chosenPath
+      ? chosenPath === "voice_2" ? "Talk It Out (voice)" : "Just Write (typed)"
+      : "—";
+    const totalQ = assignedSubset.open.length + assignedSubset.mcqs.length;
+    const answeredQ =
+      Object.keys(openResponses).length +
+      Object.keys(mcqAnswers).length;
+    document.getElementById("progressQuestions").textContent =
+      totalQ > 0 ? `${Math.min(answeredQ, totalQ)}/${totalQ}` : "0/0";
+    document.getElementById("progressEntries").textContent = String(
+      savedAnnotations.length + savedQuotes.length
+    );
     document.getElementById("progressQuotes").textContent = String(savedQuotes.length);
-    document.getElementById("progressConfidence").textContent =
-      currentSubmission && currentSubmission.ai_confidence_score != null
-        ? `${currentSubmission.ai_confidence_score}/10`
-        : "—";
     document.getElementById("progressGrade").textContent =
       currentSubmission && currentSubmission.final_grade != null
         ? `${currentSubmission.final_grade}/10`
         : "—";
 
     const badge = document.getElementById("stepBadge");
-    badge.className = `status-badge ${status || "started"}`;
     if (status === "completed") {
       badge.textContent = "Journal Completed";
+      badge.className = "status-badge completed";
     } else if (status === "dialogue" || status === "reading_check") {
-      badge.textContent = "Step 2: Dialogue & Annotations";
+      badge.textContent = "Step 2: Respond & Annotate";
+      badge.className = "status-badge dialogue";
+    } else if (chosenPath) {
+      badge.textContent = "Step 1: Respond to Questions";
+      badge.className = "status-badge started";
     } else {
-      badge.textContent = "Step 1: Reading Check";
+      badge.textContent = "Step 0: Choose Path";
+      badge.className = "status-badge started";
+    }
+
+    const openBtn = document.getElementById("openReviewBtn");
+    const canSubmit = status === "completed" && chosenPath;
+    openBtn.disabled = !canSubmit;
+    const hint = document.getElementById("submitHint");
+    if (hint) {
+      hint.classList.toggle("hidden", canSubmit);
     }
   }
 
@@ -172,13 +245,14 @@
     }
   }
 
-  // --- Assignment Shelf (GET /api/student/assignments) ---
+  // --- Assignment Shelf ---
   async function showAssignmentShelf() {
     hideBanner(statusBanner);
     document.getElementById("assignmentShelf").classList.remove("hidden");
     document.getElementById("journalWorkspace").classList.add("hidden");
     document.getElementById("backToShelfBtn").classList.add("hidden");
     document.getElementById("downloadPdfBtn").classList.add("hidden");
+    document.getElementById("mobileTabs").classList.add("hidden");
 
     const grid = document.getElementById("assignmentsGrid");
     grid.innerHTML = "";
@@ -199,9 +273,8 @@
 
       list.forEach((a) => {
         const status = a.submission_status || "not_started";
-        const badgeClass = status === "completed" ? "completed" : status === "dialogue" ? "dialogue" : "started";
         const label = a.submission_status ? statusLabel(a.submission_status) : "Not Started";
-        const gradeText = a.final_grade != null ? `Grade: ${a.final_grade}/10` : a.ai_confidence_score != null ? `Check: ${a.ai_confidence_score}/10` : "Ready to begin";
+        const gradeText = a.final_grade != null ? `Grade: ${a.final_grade}/10` : "Ready to begin";
 
         const openBtn = el("button", {
           type: "button",
@@ -216,7 +289,7 @@
           el("article", { class: "assignment-card" }, [
             el("div", { style: "display:flex; justify-content:space-between; align-items:flex-start; gap:8px;" }, [
               el("h3", { text: a.title }),
-              el("span", { class: `status-badge ${badgeClass}`, text: label }),
+              el("span", { class: `status-badge ${status === "completed" ? "completed" : "started"}`, text: label }),
             ]),
             el("p", {
               class: "assignment-card-meta",
@@ -236,6 +309,17 @@
     } catch (err) {
       grid.appendChild(el("div", { class: "status error", text: err.message || "Could not load assignments." }));
     }
+  }
+
+  // eslint-disable-next-line no-unused-vars
+  function statusLabel(status) {
+    const map = {
+      started: "Reading Check",
+      reading_check: "Reading Check Done",
+      dialogue: "Socratic Dialogue",
+      completed: "Completed",
+    };
+    return map[status] || status || "Not started";
   }
 
   document.getElementById("backToShelfBtn").addEventListener("click", () => {
@@ -280,7 +364,8 @@
     });
   }
 
-  // --- Highlight capture (bound ONCE, zero recursive listeners, zero innerHTML) ---
+  // --- Highlight capture (bound once) ---
+  let mouseupBound = false;
   function bindTextHighlighting() {
     if (mouseupBound) return;
     mouseupBound = true;
@@ -291,9 +376,31 @@
       const sel = selObj.toString().trim();
       if (!sel || sel.length > 600) return;
       selectedQuote = sel;
-      document.getElementById("quoteText").value = sel;
+      document.getElementById("quoteText") &&
+        (document.getElementById("quoteText").value = sel);
       renderExcerpt(currentTextContent, sel);
+      updateCiteBar(sel);
+      autoSave();
     });
+  }
+
+  function updateCiteBar(phrase) {
+    const bar = document.getElementById("citeBar");
+    const status = document.getElementById("citeStatus");
+    if (!bar || !status) return;
+    const inText = currentTextContent && currentTextContent.includes(phrase);
+    bar.classList.remove("hidden");
+    status.textContent = inText ? "&#10003; In text" : "Not in text";
+    status.className = `cite-badge ${inText ? "" : "cite-notintext"}`;
+  }
+
+  function clearCite() {
+    selectedQuote = "";
+    selectedQuotePage = "";
+    document.getElementById("quotePage").value = "";
+    document.getElementById("citeBar").classList.add("hidden");
+    renderExcerpt(currentTextContent, "");
+    autoSave();
   }
 
   // --- Load active assignment ---
@@ -303,6 +410,7 @@
     document.getElementById("journalWorkspace").classList.remove("hidden");
     document.getElementById("backToShelfBtn").classList.remove("hidden");
     document.getElementById("downloadPdfBtn").classList.remove("hidden");
+    document.getElementById("mobileTabs").classList.remove("hidden");
 
     try {
       const data = await studentFetch(
@@ -311,8 +419,18 @@
 
       currentAssignment = data.assignment;
       currentSubmission = data.submission || null;
+      chosenPath = data.chosen_path || null;
+      assignedSubset = data.assigned_subset || { open: [], mcqs: [] };
 
-      // Ensure a submission exists by calling POST /start if id is null
+      // Strip any residual answer-key fields client-side (defense in depth).
+      assignedSubset.mcqs = (assignedSubset.mcqs || []).map((m) => {
+        const clean = Object.assign({}, m);
+        delete clean.correct_index;
+        delete clean.correct_display_index;
+        return clean;
+      });
+
+      // Ensure a submission exists.
       if (!currentSubmission || currentSubmission.id === null || currentSubmission.id === undefined) {
         const started = await studentFetch(
           `/api/student/assignments/${encodeURIComponent(assignmentId)}/start`,
@@ -334,23 +452,42 @@
       renderExcerpt(currentTextContent, "");
       bindTextHighlighting();
 
-      // Already-parsed arrays from backend (defensively handled via safeParseArray)
       dialogueTurns = safeParseArray(currentSubmission.dialogue_turns);
       savedAnnotations = safeParseArray(currentSubmission.annotations);
       savedQuotes = safeParseArray(currentSubmission.quotes);
       dialogueTurnCount = dialogueTurns.filter((t) => t && t.speaker === "student").length;
 
+      // Restore local draft if present (answer data only; path/subset are server-truth).
+      const draft = await restoreDraft();
+      if (draft) {
+        mcqAnswers = draft.mcqAnswers || {};
+        openResponses = draft.openResponses || {};
+        selectedQuote = draft.selectedQuote || "";
+        selectedQuotePage = draft.selectedQuotePage || "";
+        if (draft.annotationText) document.getElementById("annotationText").value = draft.annotationText;
+        if (draft.quotePage) document.getElementById("quotePage").value = draft.quotePage;
+        currentTranscript = draft.transcript || "";
+        if (draft.transcript) {
+          const ta = document.getElementById("dictationTranscript");
+          if (ta) ta.value = draft.transcript;
+        }
+      }
+
       renderJournalEntries();
       renderDisputeStatus();
       updateProgress();
-      applyWorkflowVisibility();
+
+      if (chosenPath) {
+        renderWorkspace();
+      } else {
+        renderPathPicker();
+      }
     } catch (err) {
       if (err.status === 403 || err.status === 404) {
         showBanner(statusBanner, err.message, "error");
         document.getElementById("journalWorkspace").classList.add("hidden");
         document.getElementById("assignmentShelf").classList.remove("hidden");
         await showAssignmentShelf();
-        showBanner(statusBanner, err.message, "error");
       } else {
         showBanner(statusBanner, err.message || "Error loading assignment.", "error");
       }
@@ -358,33 +495,426 @@
   }
 
   function applyWorkflowVisibility() {
-    const status = currentSubmission ? currentSubmission.status : "started";
-    const rcSection = document.getElementById("readingCheckSection");
-    const socraticSection = document.getElementById("socraticSection");
+    const respondSection = document.getElementById("respondSection");
     const annotationSection = document.getElementById("annotationSection");
+    if (chosenPath) {
+      respondSection.classList.remove("hidden");
+    }
+    annotationSection.classList.remove("hidden");
+  }
 
-    if (!status || status === "started") {
-      rcSection.classList.remove("hidden");
-      socraticSection.classList.add("hidden");
-      annotationSection.classList.add("hidden");
-      renderReadingCheckQuestions(safeParseArray(currentAssignment.reading_check_questions));
-    } else {
-      // Once reading check is done (dialogue or completed), show BOTH dialogue AND annotations!
-      rcSection.classList.add("hidden");
-      socraticSection.classList.remove("hidden");
-      annotationSection.classList.remove("hidden");
-      renderDialogue();
+  // --- Step 0: Path Picker ---
+  function renderPathPicker() {
+    const overlay = document.getElementById("pathPickerOverlay");
+    const grid = document.getElementById("pathPickerGrid");
+    const note = document.getElementById("pathPickerNote");
+    overlay.classList.remove("hidden");
+    grid.innerHTML = "";
+
+    const paths = [
+      {
+        id: "voice_2",
+        title: "Talk It Out",
+        subtitle: "2 Open-Ended",
+        desc: "Speak your response to two open-ended questions. Best for processing aloud.",
+        accent: "forest",
+      },
+      {
+        id: "typed",
+        title: "Just Write",
+        subtitle: "Reflection Only",
+        desc: "One open-ended reflection plus multiple-choice questions. Best for careful writing.",
+        accent: "burgundy",
+      },
+    ];
+
+    paths.forEach((p) => {
+      const card = el("article", {
+        class: `path-card path-${p.id}`,
+        role: "radio",
+        "aria-checked": "false",
+        dataset: { pathId: p.id },
+        tabIndex: 0,
+        onClick: () => choosePath(p.id),
+        onKeypress: (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            choosePath(p.id);
+          }
+        },
+      }, [
+        el("div", { class: "path-marker", text: p.id === "voice_2" ? "\u2713" : "1" }),
+        el("div", { class: "path-body" }, [
+          el("h3", { class: "path-title", text: p.title }),
+          el("span", { class: "path-subtitle", text: p.subtitle }),
+          el("p", { class: "path-desc", text: p.desc }),
+        ]),
+      ]);
+      grid.appendChild(card);
+    });
+
+    note.textContent = "Voice path records spoken answers; typed path shows MCQ cards. You cannot switch after choosing.";
+    document.getElementById("stepBadge").textContent = "Step 0: Choose Path";
+    document.getElementById("respondSection").classList.add("hidden");
+    document.getElementById("annotationSection").classList.add("hidden");
+    document.getElementById("openReviewBtn").disabled = true;
+  }
+
+  async function choosePath(pathId) {
+    if (chosenPath) return; // already locked
+    const btnOverlay = document.getElementById("pathPickerOverlay");
+    try {
+      const formData = new FormData();
+      formData.append("path", pathId);
+      const data = await studentFetch(
+        `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/choose-path`,
+        { method: "POST", body: formData }
+      );
+      chosenPath = data.chosen_path || pathId;
+      assignedSubset = data.questions || { open: [], mcqs: [] };
+      // Defense in depth: never let answer-key fields reach the UI.
+      assignedSubset.mcqs = (assignedSubset.mcqs || []).map((m) => {
+        const clean = Object.assign({}, m);
+        delete clean.correct_index;
+        delete clean.correct_display_index;
+        return clean;
+      });
+      btnOverlay.classList.add("hidden");
+      applyWorkflowVisibility();
+      renderWorkspace();
+      toast(`Path locked: ${chosenPath === "voice_2" ? "Talk It Out" : "Just Write"}.`, "success");
+      autoSave();
+    } catch (err) {
+      if (err.status === 409) {
+        toast("Path already locked for this journal.", "error");
+        chosenPath = pathId;
+        btnOverlay.classList.add("hidden");
+        applyWorkflowVisibility();
+        renderWorkspace();
+      } else {
+        toast(err.message || "Could not choose path.", "error");
+      }
     }
   }
 
-  function renderReadingCheckQuestions(questions) {
-    const container = document.getElementById("readingCheckQuestions");
+  // --- Render workspace (questions based on chosen path) ---
+  function renderWorkspace() {
+    document.getElementById("stepBadge").textContent =
+      chosenPath === "voice_2" ? "Step 1: Talk It Out — 2 Open-Ended" : "Step 1: Just Write — Reflection + MCQs";
+    document.getElementById("stepBadge").className =
+      chosenPath === "voice_2" ? "status-badge dialogue" : "status-badge started";
+
+    // Voice dictation orb (WisprFlow style) becomes available once a path is locked.
+    const voiceOrb = document.getElementById("voiceOrb");
+    if (voiceOrb) voiceOrb.classList.remove("hidden");
+
+    const container = document.getElementById("questionsContainer");
     container.innerHTML = "";
-    if (questions.length === 0) {
-      container.appendChild(el("p", { class: "small", text: "No reading-check questions configured — click submit to begin dialogue." }));
+    const progress = document.getElementById("respondProgress");
+    const totalQ = assignedSubset.open.length + assignedSubset.mcqs.length;
+    progress.classList.remove("hidden");
+    progress.innerHTML = "";
+    progress.appendChild(el("span", { class: "small", text: `Questions: 0/${totalQ}` }));
+
+    // Open-ended questions (both paths)
+    assignedSubset.open.forEach((q, i) => {
+      const qId = `open_${q.id}`;
+      const isAnswered = !!openResponses[q.id];
+      const card = el("article", { class: "question-card open-card" }, [
+        el("div", { class: "question-head" }, [
+          el("span", { class: "question-tag", text: "Open-ended" }),
+          el("span", { class: "question-number", text: `${i + 1}/${assignedSubset.open.length}` }),
+        ]),
+        el("h4", { class: "question-text", text: q.question }),
+        // TTS speaker icon (OFF by default)
+        el("div", { class: "question-controls" }, [
+          el("button", {
+            type: "button",
+            class: `tts-btn ${ttsEnabled ? "tts-on" : ""}`,
+            "aria-label": `Read question aloud`,
+            "aria-pressed": ttsEnabled ? "true" : "false",
+            title: ttsEnabled ? "Read-aloud on" : "Read-aloud off",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              toggleTtsForQuestion(ev.currentTarget, q.question);
+            },
+          }, [
+            el("span", { class: "tts-icon", text: "\ud83d\udd0a" }),
+            el("span", { class: "tts-label", text: ttsEnabled ? "On" : "Off" }),
+          ]),
+        ]),
+        el("div", { class: "answer-area" }, [
+          el("textarea", {
+            id: qId,
+            rows: 3,
+            maxlength: 4000,
+            placeholder: "Type your response, or dictate with the microphone...",
+            value: openResponses[q.id] || "",
+            onInput: (e) => {
+              openResponses[q.id] = e.target.value.trim();
+              updateProgress();
+              autoSave();
+            },
+          }),
+          el("div", { class: "textarea-footer" }, [
+            el("span", { class: "answer-count", text: isAnswered ? "Saved" : "Not answered" }),
+            el("button", {
+              type: "button",
+              class: "btn btn-secondary btn-sm dictate-btn",
+              "aria-label": "Dictate answer",
+              title: "Ctrl+Space to dictate",
+              onClick: () => startDictation(document.getElementById(qId)),
+            }, [
+              el("span", { class: "dictate-icon", text: "\ud83d\udcdd" }),
+              el("span", { class: "dictate-label", text: "Dictate" }),
+            ]),
+          ]),
+        ]),
+      ]);
+      container.appendChild(card);
+    });
+
+    // MCQ cards (typed path only)
+    assignedSubset.mcqs.forEach((mcq, i) => {
+      const answered = mcqAnswers[mcq.id] !== undefined;
+      const card = el("article", {
+        class: `question-card mcq-card ${answered ? "mcq-answered" : ""}`,
+        dataset: { mcqId: mcq.id },
+      }, [
+        el("div", { class: "question-head" }, [
+          el("span", { class: "question-tag", text: "Multiple choice" }),
+          el("span", { class: "question-number", text: `${assignedSubset.open.length + i + 1}/${totalQ}` }),
+        ]),
+        el("h4", { class: "question-text", text: mcq.question }),
+        // TTS speaker icon
+        el("div", { class: "question-controls" }, [
+          el("button", {
+            type: "button",
+            class: `tts-btn ${ttsEnabled ? "tts-on" : ""}`,
+            "aria-label": `Read question aloud`,
+            "aria-pressed": ttsEnabled ? "true" : "false",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              toggleTtsForQuestion(ev.currentTarget, mcq.question);
+            },
+          }, [
+            el("span", { class: "tts-icon", text: "\ud83d\udd0a" }),
+            el("span", { class: "tts-label", text: ttsEnabled ? "On" : "Off" }),
+          ]),
+        ]),
+        el("div", { class: "mcq-options" }, [
+          ...mcq.options.map((opt, oi) => {
+            const selected = mcqAnswers[mcq.id] === oi;
+            return el("button", {
+              type: "button",
+              class: `mcq-option ${selected ? "mcq-selected" : ""}`,
+              "aria-pressed": selected ? "true" : "false",
+              role: "radio",
+              "data-index": oi,
+              onClick: () => selectMcq(mcq.id, oi),
+            }, [el("span", { class: "option-letter", text: String.fromCharCode(65 + oi) }), el("span", { class: "option-text", text: opt })]);
+          }),
+        ]),
+        el("div", { class: "mcq-footer", text: answered ? "Answer saved" : "Select an answer" }),
+      ]);
+      container.appendChild(card);
+    });
+
+    document.getElementById("respondProgress").querySelector("span").textContent = `Questions: ${answeredCount()}/${totalQ}`;
+    updateProgress();
+  }
+
+  function answeredCount() {
+    return Object.keys(openResponses).filter((k) => openResponses[k]).length + Object.keys(mcqAnswers).length;
+  }
+
+  function selectMcq(qid, index) {
+    mcqAnswers[qid] = index;
+    const card = document.querySelector(`.mcq-card[data-mcq-id="${qid}"]`);
+    if (card) {
+      card.querySelectorAll(".mcq-option").forEach((btn, oi) => {
+        btn.classList.toggle("mcq-selected", oi === index);
+        btn.setAttribute("aria-pressed", oi === index ? "true" : "false");
+      });
+      card.classList.add("mcq-answered");
+      card.querySelector(".mcq-footer").textContent = "Answer saved";
+    }
+    updateProgress();
+    autoSave();
+  }
+
+  // --- Toggle TTS for a question (OFF by default) ---
+  function toggleTtsForQuestion(btn, text) {
+    if (ttsEnabled) {
+      stopTts();
+      ttsEnabled = false;
+      updateTtsButton(btn, false);
+      toast("Read-aloud off", "info");
       return;
     }
+    stopTts();
+    ttsEnabled = true;
+    document.querySelectorAll(".tts-btn").forEach((b) => updateTtsButton(b, false));
+    updateTtsButton(btn, true);
+    speak(text);
+    toast("Read-aloud on — speaking question", "info");
+  }
 
+  function updateTtsButton(btn, on) {
+    btn.classList.toggle("tts-on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    const label = btn.querySelector(".tts-label");
+    if (label) label.textContent = on ? "On" : "Off";
+  }
+
+  function speak(text) {
+    if (!window.speechSynthesis) return;
+    stopTts();
+    ttsUtterance = new SpeechSynthesisUtterance(String(text));
+    ttsUtterance.rate = 0.95;
+    ttsUtterance.onend = () => { ttsEnabled = false; document.querySelectorAll(".tts-btn").forEach((b) => updateTtsButton(b, false)); };
+    ttsUtterance.onerror = () => { ttsEnabled = false; document.querySelectorAll(".tts-btn").forEach((b) => updateTtsButton(b, false)); };
+    window.speechSynthesis.speak(ttsUtterance);
+  }
+
+  function stopTts() {
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    ttsUtterance = null;
+  }
+
+  // --- Voice dictation (WisprFlow style) ---
+  function initDictation() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      document.getElementById("voiceOrb").classList.add("hidden");
+      document.querySelectorAll(".dictate-btn").forEach((b) => b.classList.add("hidden"));
+      return;
+    }
+    recognition = new SpeechRecognition();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = "en-US";
+
+    recognition.onstart = () => {
+      isDictating = true;
+      document.getElementById("voiceOrb").classList.add("listening");
+      document.getElementById("voiceOrbLabel").textContent = "Listening…";
+      document.getElementById("transcriptPanel").classList.remove("hidden");
+    };
+
+    recognition.onresult = (e) => {
+      let final = "";
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const transcript = e.results[i][0].transcript;
+        if (e.results[i].isFinal) final += transcript;
+        else interim += transcript;
+      }
+      if (final) {
+        currentTranscript = (currentTranscript ? currentTranscript + " " : "") + final.trim();
+      }
+      const display = currentTranscript + (interim ? " " + interim : "");
+      const ta = document.getElementById("dictationTranscript");
+      if (ta) ta.value = display;
+      autoSave();
+    };
+
+    recognition.onerror = (e) => {
+      console.warn("Dictation error", e.error);
+      isDictating = false;
+      document.getElementById("voiceOrb").classList.remove("listening");
+      document.getElementById("voiceOrbLabel").textContent = "Dictate";
+      toast("Voice dictation unavailable — use typing instead.", "info");
+    };
+
+    recognition.onend = () => {
+      isDictating = false;
+      document.getElementById("voiceOrb").classList.remove("listening");
+      document.getElementById("voiceOrbLabel").textContent = "Dictate";
+    };
+  }
+
+  function startDictation(targetElement) {
+    if (!recognition) {
+      toast("Voice dictation isn't supported in this browser — type your answer instead.", "info");
+      return;
+    }
+    dictationTarget = targetElement;
+    if (!isDictating) {
+      try {
+        recognition.start();
+      } catch (_) {
+        toast("Could not start the microphone. Type your answer instead.", "error");
+      }
+    } else {
+      recognition.stop();
+    }
+  }
+
+  // Global Ctrl+Space shortcut to toggle dictation
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.code === "Space") {
+      e.preventDefault();
+      const active = document.activeElement;
+      const isTextarea = active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT");
+      if (!isTextarea && recognition) {
+        startDictation(document.getElementById("dictationTranscript") || active);
+      } else if (recognition && isDictating) {
+        recognition.stop();
+      }
+    }
+  });
+
+  // Orb click toggles dictation
+  const voiceOrb = document.getElementById("voiceOrb");
+  voiceOrb.addEventListener("click", () => {
+    if (!recognition) return;
+    const ta = document.getElementById("dictationTranscript");
+    startDictation(ta || document.activeElement);
+  });
+  voiceOrb.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      voiceOrb.click();
+    }
+  });
+
+  document.getElementById("clearTranscriptBtn").addEventListener("click", () => {
+    currentTranscript = "";
+    document.getElementById("dictationTranscript").value = "";
+    autoSave();
+  });
+
+  document.getElementById("insertTranscriptBtn").addEventListener("click", () => {
+    const ta = dictationTarget || document.getElementById("dictationTranscript");
+    if (!ta) return;
+    if (ta.tagName === "TEXTAREA" || ta.tagName === "INPUT") {
+      ta.value = (ta.value ? ta.value + " " : "") + currentTranscript.trim();
+      if (ta.id && ta.id.startsWith("open_")) {
+        const qid = ta.id.replace("open_", "");
+        openResponses[qid] = ta.value.trim();
+      }
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    recognition && recognition.stop();
+    toast("Transcript inserted into your answer.", "success");
+  });
+
+  document.getElementById("appendTranscriptBtn").addEventListener("click", () => {
+    document.getElementById("insertTranscriptBtn").click();
+  });
+
+  // --- Reading check (legacy text answers) ---
+  function renderReadingCheckQuestions(questions) {
+    const container = document.getElementById("readingCheckQuestions");
+    if (!container) return;
+    container.innerHTML = "";
+    if (questions.length === 0) {
+      container.appendChild(el("p", { class: "small", text: "No reading-check questions configured — proceed to your journal entries." }));
+      return;
+    }
     questions.forEach((q, i) => {
       const qText = typeof q === "string" ? q : (q && q.question) || `Question ${i + 1}`;
       container.appendChild(
@@ -395,25 +925,28 @@
             rows: 3,
             maxlength: 1500,
             placeholder: "Write a brief answer citing what happens in the passage...",
+            onInput: () => autoSave(),
           }),
         ])
       );
     });
   }
 
-  // --- Submit reading check ---
   document.getElementById("submitReadingCheck").addEventListener("click", async () => {
-    const questions = safeParseArray(currentAssignment && currentAssignment.reading_check_questions);
-    const answers = questions.map((q, i) => {
-      const input = document.getElementById(`rcAnswer_${i}`);
-      return {
-        question: typeof q === "string" ? q : (q && q.question) || "",
-        answer: input ? input.value.trim() : "",
-      };
+    const questions = [
+      ...(assignedSubset.open || []).map((q) => ({ id: q.id, question: q.question, kind: "open" })),
+      ...(assignedSubset.mcqs || []).map((q) => ({ id: q.id, question: q.question, kind: "mcq" })),
+    ];
+    const answers = questions.map((q) => {
+      if (q.kind === "mcq") {
+        const idx = mcqAnswers[q.id];
+        return { question: q.question, answer: idx !== undefined ? String.fromCharCode(65 + idx) : "" };
+      }
+      return { question: q.question, answer: (openResponses[q.id] || "").trim() };
     });
 
     if (questions.length > 0 && answers.some((a) => !a.answer)) {
-      toast("Please answer each reading-check question before submitting.", "error");
+      toast("Please answer each question before submitting the reading check.", "error");
       return;
     }
 
@@ -425,15 +958,12 @@
     try {
       const formData = new FormData();
       formData.append("answers", JSON.stringify(answers));
-
       const data = await studentFetch(
         `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/reading-check`,
         { method: "POST", body: formData }
       );
-
       currentSubmission.ai_confidence_score = data.confidence_score;
       currentSubmission.status = data.status || "dialogue";
-
       const fb = document.getElementById("readingCheckFeedback");
       const weakPoints = safeParseArray(data.weak_points);
       if (weakPoints.length > 0) {
@@ -444,9 +974,14 @@
         weakPoints.forEach((wp) => ul.appendChild(el("li", { text: String(wp) })));
         fb.appendChild(ul);
       }
-
       updateProgress();
       applyWorkflowVisibility();
+      // Reveal dialogue follow-ups so the student can reach 4 turns (DEJ "completed").
+      const followup = document.getElementById("dialogueFollowup");
+      const submitRc = document.getElementById("submitReadingCheck");
+      if (followup) followup.classList.remove("hidden");
+      if (submitRc) submitRc.classList.add("hidden");
+      renderDialogueFollowup();
       toast(`Reading check complete! AI confidence: ${data.confidence_score ?? "—"}/10`, "success");
     } catch (err) {
       toast(err.message || "Failed to submit reading check.", "error");
@@ -455,22 +990,13 @@
     }
   });
 
-  // --- Socratic Dialogue (server owns AI turns & turn counts) ---
-  function getOpeningPrompt() {
-    const qs = safeParseArray(currentAssignment && currentAssignment.socratic_questions);
-    if (qs.length === 0) {
-      return "What passage detail stands out to you most, and what does it reveal about the author's tone or theme?";
-    }
-    const first = qs[0];
-    return typeof first === "string" ? first : (first && first.question) || "What stands out to you most in this passage?";
-  }
-
+  // --- Socratic Dialogue (for open-ended responses) ---
   function renderDialogue() {
     const container = document.getElementById("dialogueContainer");
     const promptBox = document.getElementById("aiQuestionDisplay");
     const input = document.getElementById("studentDialogueResponse");
     const btn = document.getElementById("sendDialogueTurn");
-
+    if (!container) return;
     container.innerHTML = "";
     promptBox.innerHTML = "";
 
@@ -487,23 +1013,25 @@
     });
 
     dialogueTurnCount = dialogueTurns.filter((t) => t && t.speaker === "student").length;
-    document.getElementById("progressDialogue").textContent = `${dialogueTurnCount}/4`;
+    const progressEl = document.getElementById("progressDialogue");
+    if (progressEl) progressEl.textContent = `${dialogueTurnCount}/4`;
 
     const isCompleted = currentSubmission.status === "completed" || dialogueTurnCount >= 4;
+    if (input) {
+      input.disabled = isCompleted;
+    }
+    if (btn) {
+      btn.disabled = isCompleted;
+      btn.textContent = isCompleted ? "Dialogue Complete" : "Send Response";
+    }
     if (isCompleted) {
-      input.disabled = true;
-      btn.disabled = true;
-      btn.textContent = "Dialogue Complete";
       promptBox.appendChild(
         el("div", { class: "ai-question-box" }, [
           el("div", { class: "speaker", text: "Dialogue Complete" }),
-          el("div", { text: "All 4 turns complete! Keep annotating below, then export your PDF journal." }),
+          el("div", { text: "All turns complete! Keep annotating below, then submit your DEJ journal." }),
         ])
       );
     } else {
-      input.disabled = false;
-      btn.disabled = false;
-      btn.textContent = "Send Response";
       const lastTurn = dialogueTurns[dialogueTurns.length - 1];
       const nextPrompt = lastTurn && lastTurn.speaker === "ai" && (lastTurn.question || lastTurn.response)
         ? (lastTurn.question || lastTurn.response)
@@ -519,6 +1047,50 @@
     }
   }
 
+  function getOpeningPrompt() {
+    const qs = safeParseArray(currentAssignment && currentAssignment.socratic_questions);
+    if (qs.length === 0) {
+      return "What passage detail stands out to you most, and what does it reveal about the author's tone or theme?";
+    }
+    const first = qs[0];
+    return typeof first === "string" ? first : (first && first.question) || "What stands out to you most in this passage?";
+  }
+
+  function renderDialogueFollowup() {
+    const promptBox = document.getElementById("aiQuestionDisplay");
+    const input = document.getElementById("studentDialogueResponse");
+    const btn = document.getElementById("sendDialogueTurn");
+    const progress = document.getElementById("dialogueProgress");
+    if (!promptBox) return;
+    promptBox.innerHTML = "";
+    dialogueTurnCount = dialogueTurns.filter((t) => t && t.speaker === "student").length;
+    if (progress) progress.textContent = `Turn ${dialogueTurnCount}/4`;
+    const isCompleted = currentSubmission.status === "completed" || dialogueTurnCount >= 4;
+    if (input) input.disabled = isCompleted;
+    if (btn) { btn.disabled = isCompleted; btn.textContent = isCompleted ? "Dialogue Complete" : "Send Response"; }
+    if (isCompleted) {
+      promptBox.appendChild(
+        el("div", { class: "ai-question-box" }, [
+          el("div", { class: "speaker", text: "Dialogue Complete" }),
+          el("div", { text: "All turns complete! Your DEJ is ready to submit." }),
+        ])
+      );
+      return;
+    }
+    const lastTurn = dialogueTurns[dialogueTurns.length - 1];
+    const nextPrompt = lastTurn && lastTurn.speaker === "ai" && (lastTurn.question || lastTurn.response)
+      ? (lastTurn.question || lastTurn.response)
+      : getOpeningPrompt();
+    if (!(lastTurn && lastTurn.speaker === "ai")) {
+      promptBox.appendChild(
+        el("div", { class: "ai-question-box" }, [
+          el("div", { class: "speaker", text: "Socratic Companion" }),
+          el("div", { text: nextPrompt }),
+        ])
+      );
+    }
+  }
+
   document.getElementById("sendDialogueTurn").addEventListener("click", async () => {
     const input = document.getElementById("studentDialogueResponse");
     const response = input.value.trim();
@@ -527,20 +1099,15 @@
       input.focus();
       return;
     }
-
     const btn = document.getElementById("sendDialogueTurn");
     setButtonBusy(btn, true, "Thinking...");
-
     try {
       const formData = new FormData();
       formData.append("turn", JSON.stringify({ response }));
-
       const data = await studentFetch(
         `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/dialogue`,
         { method: "POST", body: formData }
       );
-
-      // Update local state strictly from server response (single POST!)
       dialogueTurns.push({ speaker: "student", response, timestamp: Date.now() });
       if (data.ai_reply) {
         dialogueTurns.push({ speaker: "ai", question: data.ai_reply, timestamp: Date.now() });
@@ -552,55 +1119,40 @@
       dialogueTurnCount = typeof data.turn_count === "number"
         ? data.turn_count
         : dialogueTurns.filter((t) => t.speaker === "student").length;
-
       input.value = "";
-      renderDialogue();
+      renderDialogueFollowup();
       updateProgress();
-
+      autoSave();
       if (currentSubmission.status === "completed") {
-        toast(`Journal completed! Final grade: ${currentSubmission.final_grade ?? "—"}/10`, "success");
+        toast(`Journal complete! Ready to submit your DEJ.`, "success");
       }
     } catch (err) {
       toast(err.message || "Could not send dialogue turn.", "error");
     } finally {
-      if (currentSubmission && currentSubmission.status !== "completed" && dialogueTurnCount < 4) {
-        setButtonBusy(btn, false);
-        btn.textContent = "Send Response";
-      } else {
-        btn.disabled = true;
-        btn.removeAttribute("aria-busy");
-        btn.textContent = "Dialogue Complete";
-      }
+      setButtonBusy(btn, false);
     }
   });
 
-  // --- Clear selected quote ---
-  document.getElementById("clearQuoteBtn").addEventListener("click", () => {
-    selectedQuote = "";
-    document.getElementById("quoteText").value = "";
-    renderExcerpt(currentTextContent, "");
-  });
-
-  // --- Annotation + Quote ---
+  // --- Annotation + Quote (highlight-to-cite) ---
   document.getElementById("saveAnnotation").addEventListener("click", async () => {
     const annotationText = document.getElementById("annotationText").value.trim();
     const pageNum = document.getElementById("quotePage").value.trim();
+    const quote = selectedQuote || "";
 
-    if (!annotationText && !selectedQuote) {
-      toast("Please write an annotation or highlight a quote first.", "error");
+    if (!annotationText && !quote) {
+      toast("Please write an analysis or highlight a quote first.", "error");
       return;
     }
 
     const btn = document.getElementById("saveAnnotation");
     setButtonBusy(btn, true, "Saving...");
-
     try {
-      if (annotationText || selectedQuote) {
+      if (annotationText || quote) {
         const entry = {
           type: "annotation",
           annotation: annotationText,
-          quote: selectedQuote,
-          page: pageNum,
+          quote: quote,
+          page: pageNum || selectedQuotePage,
           timestamp: Date.now(),
         };
         const formData = new FormData();
@@ -611,12 +1163,11 @@
         );
         savedAnnotations.push(entry);
       }
-
-      if (selectedQuote) {
+      if (quote) {
         const quoteEntry = {
           type: "quote",
-          quote: selectedQuote,
-          page: pageNum,
+          quote: quote,
+          page: pageNum || selectedQuotePage,
           author: (currentAssignment && currentAssignment.text_author) || "",
           timestamp: Date.now(),
         };
@@ -628,12 +1179,12 @@
         );
         savedQuotes.push(quoteEntry);
       }
-
       document.getElementById("annotationText").value = "";
-      document.getElementById("quoteText").value = "";
       document.getElementById("quotePage").value = "";
       selectedQuote = "";
+      selectedQuotePage = "";
       renderExcerpt(currentTextContent, "");
+      document.getElementById("citeBar").classList.add("hidden");
       renderJournalEntries();
       updateProgress();
       toast("Saved to your double-entry journal!", "success");
@@ -644,6 +1195,26 @@
     }
   });
 
+  document.getElementById("clearQuoteBtn").addEventListener("click", clearCite);
+  document.getElementById("useQuoteBtn").addEventListener("click", () => {
+    // Move highlighted quote into annotation field & page slot.
+    const qInput = document.getElementById("quoteText");
+    if (qInput) qInput.value = selectedQuote;
+    const pageInput = document.getElementById("quotePage");
+    if (selectedQuotePage) pageInput.value = selectedQuotePage;
+    document.getElementById("annotationText").focus();
+    toast("Quote ready in your journal entry.", "info");
+  });
+
+  document.getElementById("quotePage").addEventListener("input", (e) => {
+    selectedQuotePage = e.target.value.trim();
+    const badge = document.getElementById("citeStatus");
+    if (selectedQuotePage && badge) {
+      badge.innerHTML = `📖 Book p.${escapeHtml(selectedQuotePage)}`;
+    }
+    autoSave();
+  });
+
   function renderJournalEntries() {
     const container = document.getElementById("journalEntries");
     container.innerHTML = "";
@@ -651,94 +1222,30 @@
     const combined = [
       ...savedAnnotations.map((a) => Object.assign({}, a, { type: "annotation" })),
       ...savedQuotes.map((q) => Object.assign({}, q, { type: "quote" })),
-      ...savedVoiceNotes.map((v) => Object.assign({}, v, { type: "voice" })),
     ].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
     if (combined.length === 0) {
-      container.appendChild(
-        el("div", { class: "empty-state", text: "No entries saved yet — capture a quote or thought above!" })
-      );
+      container.appendChild(el("div", { class: "empty-state", text: "No entries saved yet — capture a quote or thought above!" }));
       return;
     }
 
     combined.forEach((entry) => {
-      const cardClass = entry.type === "quote"
-        ? "journal-entry entry-quote"
-        : entry.type === "voice"
-          ? "journal-entry entry-voice"
-          : "journal-entry";
-      const label = entry.type === "quote" ? "Quote" : entry.type === "voice" ? "Voice Note (local)" : "Annotation";
-
+      const cardClass = entry.type === "quote" ? "journal-entry entry-quote" : "journal-entry";
+      const label = entry.type === "quote" ? "Quote" : "Annotation";
       const children = [el("div", { class: "entry-type", text: label })];
       if (entry.quote) {
-        children.push(el("div", {}, [el("strong", { text: "Quote: " }), `“${entry.quote}”`]));
+        const pageBadge = entry.page ? ` <span class="page-badge">&#128214; Book p.${escapeHtml(entry.page)}</span>` : "";
+        children.push(el("div", {}, [el("strong", { text: "Quote: " }), `“${escapeHtml(entry.quote)}”${pageBadge}`]));
       }
-      if (entry.page) {
+      if (entry.page && !entry.quote) {
         children.push(el("div", {}, [el("strong", { text: "Page / Line: " }), String(entry.page)]));
       }
       if (entry.annotation) {
         children.push(el("div", {}, [el("strong", { text: "Thoughts: " }), String(entry.annotation)]));
       }
-      if (entry.type === "voice" && entry.audioUrl) {
-        children.push(el("audio", { controls: true, src: entry.audioUrl }));
-      }
-
       container.appendChild(el("div", { class: cardClass }, children));
     });
   }
-
-  // --- Voice Recording ---
-  let mediaRecorder = null;
-  let audioChunks = [];
-  let isRecording = false;
-  const voiceBtn = document.getElementById("voiceBtn");
-  const voiceStatus = document.getElementById("voiceStatus");
-
-  voiceBtn.addEventListener("click", async () => {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
-      voiceStatus.textContent = "Microphone recording isn't supported in this browser.";
-      return;
-    }
-
-    if (!isRecording) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mediaRecorder = new MediaRecorder(stream);
-        audioChunks = [];
-
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) audioChunks.push(e.data);
-        };
-        mediaRecorder.onstop = async () => {
-          const mime = (mediaRecorder && mediaRecorder.mimeType) || "audio/webm";
-          const audioBlob = new Blob(audioChunks, { type: mime });
-          const audioUrl = URL.createObjectURL(audioBlob);
-          const entry = { type: "voice", audioUrl, timestamp: Date.now() };
-          savedVoiceNotes.push(entry);
-          await saveDraft("voice_annotation", { timestamp: entry.timestamp });
-          renderJournalEntries();
-          voiceStatus.textContent = "Voice note saved locally for this session.";
-          stream.getTracks().forEach((t) => t.stop());
-        };
-
-        mediaRecorder.start();
-        isRecording = true;
-        voiceBtn.classList.add("recording");
-        voiceBtn.textContent = "Stop Recording";
-        voiceStatus.textContent = "Recording...";
-      } catch (_) {
-        voiceStatus.textContent = "Microphone access denied.";
-      }
-    } else {
-      if (mediaRecorder && mediaRecorder.state !== "inactive") {
-        mediaRecorder.stop();
-      }
-      isRecording = false;
-      voiceBtn.classList.remove("recording");
-      voiceBtn.textContent = "Record Voice Note";
-      voiceStatus.textContent = "Processing recording...";
-    }
-  });
 
   // --- Dispute ---
   document.getElementById("submitDispute").addEventListener("click", async () => {
@@ -749,10 +1256,8 @@
       input.focus();
       return;
     }
-
     const btn = document.getElementById("submitDispute");
     setButtonBusy(btn, true, "Sending...");
-
     try {
       const formData = new FormData();
       formData.append("message", message);
@@ -772,8 +1277,251 @@
     }
   });
 
-  // --- PDF Export ---
-  document.getElementById("downloadPdfBtn").addEventListener("click", () => {
+  // --- Review & Submit DEJ Modal ---
+  const reviewModal = document.getElementById("reviewModal");
+  const reviewBody = document.getElementById("reviewBody");
+  const reviewStatus = document.getElementById("reviewStatus");
+
+  document.getElementById("openReviewBtn").addEventListener("click", () => openReviewModal());
+  document.getElementById("closeReviewBtn").addEventListener("click", closeReviewModal);
+  document.getElementById("reviewBackdrop").addEventListener("click", closeReviewModal);
+  document.getElementById("closeReviewDraftBtn").addEventListener("click", closeReviewModal);
+
+  function openReviewModal() {
+    reviewStatus.classList.add("hidden");
+    reviewStatus.innerHTML = "";
+    reviewBody.innerHTML = "";
+
+    // Typo-fix: show current open responses / MCQ answers as editable
+    const fixes = el("div", { class: "review-section" }, [
+      el("h3", { text: "Fix Typos & Review Answers" }),
+      el("p", { class: "small", text: "Polish your open-ended responses before submitting." }),
+    ]);
+    reviewBody.appendChild(fixes);
+
+    assignedSubset.open.forEach((q) => {
+      const val = openResponses[q.id] || "";
+      const box = el("div", { class: "review-answer" }, [
+        el("label", { class: "review-label", text: q.question }),
+        el("textarea", {
+          rows: 3,
+          class: "review-fix-text",
+          "data-qid": q.id,
+          value: val,
+          onInput: (e) => { openResponses[q.id] = e.target.value.trim(); autoSave(); },
+        }),
+      ]);
+      reviewBody.appendChild(box);
+    });
+
+    assignedSubset.mcqs.forEach((mcq) => {
+      const sel = mcqAnswers[mcq.id] !== undefined ? mcqAnswers[mcq.id] : null;
+      const opts = mcq.options.map((opt, oi) => el("label", { class: "mcq-review-opt" }, [
+        el("input", {
+          type: "radio",
+          name: `mcq_review_${mcq.id}`,
+          value: oi,
+          checked: sel === oi,
+          onChange: (e) => { mcqAnswers[mcq.id] = parseInt(e.target.value, 10); autoSave(); },
+        }),
+        ` ${opt}`,
+      ]));
+      reviewBody.appendChild(el("div", { class: "review-answer" }, [
+        el("label", { class: "review-label", text: mcq.question }),
+        el("div", { class: "mcq-review-options" }, opts),
+      ]));
+    });
+
+    // Add a quote
+    const quoteSection = el("div", { class: "review-section" }, [
+      el("h3", { text: "Add a Quote (optional)" }),
+      el("label", { for: "reviewQuote", text: "Quote" }),
+      el("textarea", { id: "reviewQuote", rows: 2, placeholder: "Paste or type a quote from the passage" }),
+      el("label", { for: "reviewQuotePage", style: "display:block; margin-top:6px;", text: "Book page" }),
+      el("input", { id: "reviewQuotePage", type: "text", maxlength: 30, placeholder: "p. 42" }),
+    ]);
+    reviewBody.appendChild(quoteSection);
+
+    // Pre-fill with selected quote
+    document.getElementById("reviewQuote").value = selectedQuote;
+    document.getElementById("reviewQuotePage").value = selectedQuotePage;
+
+    // Optional seminar question / themes
+    const seminarSection = el("div", { class: "review-section" }, [
+      el("h3", { text: "Seminar Question & Themes (optional)" }),
+      el("label", { for: "reviewSeminar", text: "Seminar question" }),
+      el("textarea", { id: "reviewSeminar", rows: 2, placeholder: "What question would you bring to seminar?" }),
+      el("label", { for: "reviewThemes", style: "display:block; margin-top:6px;", text: "Themes" }),
+      el("input", { id: "reviewThemes", type: "text", placeholder: "e.g. identity, memory, power" }),
+    ]);
+    reviewBody.appendChild(seminarSection);
+
+    reviewModal.classList.remove("hidden");
+    document.getElementById("reviewModal").setAttribute("aria-hidden", "false");
+    document.getElementById("submitDejBtn").disabled = false;
+  }
+
+  function closeReviewModal() {
+    reviewModal.classList.add("hidden");
+    document.getElementById("reviewModal").setAttribute("aria-hidden", "true");
+  }
+
+  document.getElementById("submitDejBtn").addEventListener("click", async () => {
+    const seminarInput = document.getElementById("reviewSeminar");
+    const seminarQuestion = seminarInput ? seminarInput.value.trim() : "";
+
+    const btn = document.getElementById("submitDejBtn");
+    setButtonBusy(btn, true, "Submitting to teacher...");
+    reviewStatus.classList.add("hidden");
+    reviewStatus.innerHTML = "";
+
+    try {
+      const formData = new FormData();
+      if (seminarQuestion) formData.append("seminar_question", seminarQuestion);
+      const data = await studentFetch(
+        `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/submit`,
+        { method: "POST", body: formData }
+      );
+
+      currentSubmission.final_grade = data.final_grade;
+      currentSubmission.status = "completed";
+      quizTaken = data.quiz_taken || false;
+      quizResult = data;
+
+      closeReviewModal();
+      showSubmitResult(data);
+      updateProgress();
+      toast(`DEJ submitted! Final grade: ${data.final_grade}/10`, "success");
+      autoSave();
+    } catch (err) {
+      reviewStatus.classList.remove("hidden");
+      reviewStatus.innerHTML = "";
+      reviewStatus.appendChild(el("div", { class: "status error", text: err.message || "Could not submit DEJ." }));
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- Quiz (typed path, after submit) ---
+  document.getElementById("takeQuizBtn").addEventListener("click", () => openQuizPanel());
+  document.getElementById("skipQuizBtn").addEventListener("click", () => {
+    document.getElementById("quizPanel").classList.add("hidden");
+  });
+
+  function openQuizPanel() {
+    const panel = document.getElementById("quizPanel");
+    const qContainer = document.getElementById("quizQuestions");
+    const progress = document.getElementById("quizProgress");
+    panel.classList.remove("hidden");
+    qContainer.innerHTML = "";
+    document.getElementById("quizResult").classList.add("hidden");
+    document.getElementById("submitQuizBtn").disabled = true;
+
+    const mcqs = assignedSubset.mcqs || [];
+    progress.innerHTML = "";
+    progress.appendChild(el("span", { class: "small", text: `Quiz: 0/${mcqs.length}` }));
+
+    mcqs.forEach((mcq) => {
+      const answered = mcqAnswers[mcq.id] !== undefined;
+      const card = el("article", { class: "question-card mcq-card quiz-card-item" }, [
+        el("h4", { class: "question-text", text: mcq.question }),
+        el("div", { class: "mcq-options" }, [
+          ...mcq.options.map((opt, oi) => el("button", {
+            type: "button",
+            class: `mcq-option ${mcqAnswers[mcq.id] === oi ? "mcq-selected" : ""}`,
+            "aria-pressed": mcqAnswers[mcq.id] === oi,
+            "data-index": oi,
+            onClick: () => selectQuizMcq(mcq.id, oi),
+          }, [el("span", { class: "option-letter", text: String.fromCharCode(65 + oi) }), el("span", { class: "option-text", text: opt })])),
+        ]),
+        el("div", { class: "mcq-footer", text: answered ? "Answer saved" : "Select an answer" }),
+      ]);
+      qContainer.appendChild(card);
+    });
+    document.getElementById("quizProgress").querySelector("span").textContent = `Quiz: ${quizAnsweredCount()}/${mcqs.length}`;
+  }
+
+  function quizAnsweredCount() {
+    return Object.keys(mcqAnswers).length;
+  }
+
+  function selectQuizMcq(qid, index) {
+    mcqAnswers[qid] = index;
+    document.querySelectorAll(`.mcq-card[data-mcq-id="${qid}"]`).forEach((card) => {
+      card.querySelectorAll(".mcq-option").forEach((btn, oi) => {
+        btn.classList.toggle("mcq-selected", oi === index);
+        btn.setAttribute("aria-pressed", oi === index ? "true" : "false");
+      });
+      card.classList.add("mcq-answered");
+      card.querySelector(".mcq-footer").textContent = "Answer saved";
+    });
+    const allAnswered = (assignedSubset.mcqs || []).every((m) => mcqAnswers[m.id] !== undefined);
+    document.getElementById("submitQuizBtn").disabled = !allAnswered;
+    document.getElementById("quizProgress").querySelector("span").textContent = `Quiz: ${quizAnsweredCount()}/${(assignedSubset.mcqs || []).length}`;
+    autoSave();
+  }
+
+  document.getElementById("submitQuizBtn").addEventListener("click", async () => {
+    const answers = (assignedSubset.mcqs || []).map((m) => ({
+      id: m.id,
+      answer_index: mcqAnswers[m.id],
+    }));
+    const btn = document.getElementById("submitQuizBtn");
+    setButtonBusy(btn, true, "Grading...");
+    try {
+      const formData = new FormData();
+      formData.append("answers", JSON.stringify(answers));
+      const data = await studentFetch(
+        `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/quiz`,
+        { method: "POST", body: formData }
+      );
+      quizResult = data;
+      currentSubmission.final_grade = data.final_grade;
+      document.getElementById("quizPanel").classList.add("hidden");
+      document.getElementById("resultQuizPoints").textContent = data.points_awarded;
+      document.getElementById("resultGrade").textContent = `${data.final_grade}/10`;
+      const qr = document.getElementById("quizResult");
+      qr.classList.remove("hidden");
+      qr.innerHTML = "";
+      qr.appendChild(el("div", { class: data.passed ? "status success" : "status info", text: data.passed ? "Quiz passed — +1 point awarded!" : "Quiz not passed — no points awarded." }));
+      updateProgress();
+      toast(data.passed ? "Quiz passed! +1 point." : "Quiz complete.", data.passed ? "success" : "info");
+    } catch (err) {
+      toast(err.message || "Quiz could not be graded.", "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
+  // --- Show submit result (grade + PDF) ---
+  function showSubmitResult(data) {
+    const result = document.getElementById("submitResult");
+    result.classList.remove("hidden");
+    document.getElementById("resultGrade").textContent = `${data.final_grade}/10`;
+    document.getElementById("resultDejScore").textContent = (data.dej_score != null ? data.dej_score : "—");
+    document.getElementById("resultQuizPoints").textContent = data.quiz_points != null ? data.quiz_points : "—";
+    document.getElementById("resultPath").textContent = chosenPath === "voice_2" ? "Talk It Out" : "Just Write";
+    const takeQuizBtn = document.getElementById("takeQuizBtn");
+    const quizInfo = document.getElementById("resultQuizInfo");
+    const quizPanel = document.getElementById("quizPanel");
+
+    // Quiz: typed path only, not yet taken (DEJ must be submitted / completed).
+    if (chosenPath === "typed" && !quizTaken) {
+      takeQuizBtn.hidden = false;
+      quizInfo.classList.remove("hidden");
+    } else {
+      takeQuizBtn.hidden = true;
+      quizInfo.classList.add("hidden");
+      quizPanel.classList.add("hidden");
+    }
+
+    document.getElementById("downloadSubmitPdfBtn").addEventListener("click", () => exportSubmitPdf(data));
+    document.getElementById("backToShelfResultBtn").addEventListener("click", () => {
+      window.location.href = "student.html";
+    });
+  }
+
+  // --- PDF Export (aligned 2-col DEJ + Seminar Notes) ---
+  function exportSubmitPdf(data) {
     if (!window.jspdf || !window.jspdf.jsPDF) {
       toast("PDF library is still loading — try again in a second.", "error");
       return;
@@ -783,7 +1531,7 @@
 
     doc.setFont("times", "bold");
     doc.setFontSize(20);
-    doc.text("Double-Entry Journal", 20, 22);
+    doc.text("Double-Entry Journal — Submitted", 20, 22);
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(11);
@@ -792,44 +1540,46 @@
     doc.text(
       `Text: ${(currentAssignment && currentAssignment.text_title) || "—"}` +
         (currentAssignment && currentAssignment.text_author ? ` by ${currentAssignment.text_author}` : ""),
-      20,
-      46
+      20, 46
     );
-    if (currentSubmission && currentSubmission.final_grade != null) {
-      doc.text(`Final Grade: ${currentSubmission.final_grade}/10`, 20, 53);
+    doc.text(`Path: ${chosenPath === "voice_2" ? "Talk It Out (voice_2)" : "Just Write (typed)"}`, 20, 53);
+    doc.text(`Final Grade: ${data.final_grade}/10  (DEJ: ${data.dej_score != null ? data.dej_score : "—"}/9, Quiz: ${data.quiz_points != null ? data.quiz_points : "0"}/1)`, 20, 60);
+    if (data.elapsed_seconds != null) {
+      doc.text(`Time on task: ${Math.floor(data.elapsed_seconds / 60)} min ${data.elapsed_seconds % 60} sec`, 20, 67);
     }
 
     const leftColX = 20;
     const rightColX = 110;
-    let y = 66;
+    let y = 80;
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
     doc.text("Quotes from the Text", leftColX, y);
     doc.text("Annotations / Analysis", rightColX, y);
-    y += 4;
+    y += 6;
     doc.setLineWidth(0.5);
     doc.line(leftColX, y, rightColX - 8, y);
     doc.line(rightColX, y, 195, y);
-    y += 9;
+    y += 10;
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
 
     const entries = [
       ...savedQuotes.map((q) => Object.assign({}, q, { type: "quote" })),
       ...savedAnnotations.map((a) => Object.assign({}, a, { type: "annotation" })),
     ].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(10);
-
     if (entries.length === 0) {
       doc.text("No quotes or annotations recorded yet.", leftColX, y);
+      y += 10;
     } else {
       entries.forEach((entry) => {
         const isQuote = entry.type === "quote";
         const colX = isQuote ? leftColX : rightColX;
-        const raw = isQuote ? `"${entry.quote || ""}"` : (entry.annotation || (entry.quote ? `On: "${entry.quote}"` : ""));
+        const raw = isQuote ? `"${escapeHtml(entry.quote || "")}"` : (entry.annotation || (entry.quote ? `On: "${escapeHtml(entry.quote)}"` : ""));
         if (!raw) return;
-        const pageInfo = entry.page ? ` (${entry.page})` : "";
+        const pageInfo = entry.page ? ` (Book p.${escapeHtml(entry.page)})` : "";
         const lines = doc.splitTextToSize(raw + pageInfo, 82);
         const needed = lines.length * 5.5 + 6;
         if (y + needed > 280) {
@@ -841,6 +1591,84 @@
       });
     }
 
+    // Seminar Notes column
+    y += 14;
+    if (y > 250) { doc.addPage(); y = 22; }
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(12);
+    doc.text("Seminar Notes", leftColX, y);
+    y += 6;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
+    const seminarInput = document.getElementById("reviewSeminar");
+    const themesInput = document.getElementById("reviewThemes");
+    const seminarText = (seminarInput && seminarInput.value.trim()) || "(no seminar question recorded)";
+    const themesText = (themesInput && themesInput.value.trim()) || "(no themes recorded)";
+    doc.text(`Seminar question:`, leftColX, y);
+    y += 6;
+    const seminarLines = doc.splitTextToSize(seminarText, 170);
+    doc.text(seminarLines, leftColX, y);
+    y += seminarLines.length * 5.5 + 8;
+    doc.text(`Themes: ${themesText}`, leftColX, y);
+    y += 8;
+    doc.text(`Responses given: ${Object.keys(openResponses).length} open-ended, ${Object.keys(mcqAnswers).length} MCQ.`, leftColX, y);
+
+    const safeFile = sanitizeFilename((currentAssignment && currentAssignment.title) || "journal");
+    doc.save(`DEJ_Submit_${sanitizeFilename(anonymousId)}_${safeFile}.pdf`);
+    toast("Submitted DEJ PDF exported!", "success");
+  }
+
+  document.getElementById("downloadPdfBtn").addEventListener("click", () => {
+    if (!window.jspdf || !window.jspdf.jsPDF) {
+      toast("PDF library is still loading — try again in a second.", "error");
+      return;
+    }
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF();
+    doc.setFont("times", "bold");
+    doc.setFontSize(20);
+    doc.text("Double-Entry Journal", 20, 22);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(11);
+    doc.text(`Student ID: ${anonymousId}`, 20, 32);
+    doc.text(`Assignment: ${(currentAssignment && currentAssignment.title) || "—"}`, 20, 39);
+    const leftColX = 20;
+    const rightColX = 110;
+    let y = 66;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(12);
+    doc.text("Quotes from the Text", leftColX, y);
+    doc.text("Annotations / Analysis", rightColX, y);
+    y += 4;
+    doc.setLineWidth(0.5);
+    doc.line(leftColX, y, rightColX - 8, y);
+    doc.line(rightColX, y, 195, y);
+    y += 9;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
+    const entries = [
+      ...savedQuotes.map((q) => Object.assign({}, q, { type: "quote" })),
+      ...savedAnnotations.map((a) => Object.assign({}, a, { type: "annotation" })),
+    ].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    if (entries.length === 0) {
+      doc.text("No quotes or annotations recorded yet.", leftColX, y);
+    } else {
+      entries.forEach((entry) => {
+        const isQuote = entry.type === "quote";
+        const colX = isQuote ? leftColX : rightColX;
+        const raw = isQuote ? `"${escapeHtml(entry.quote || "")}"` : (entry.annotation || (entry.quote ? `On: "${escapeHtml(entry.quote)}"` : ""));
+        if (!raw) return;
+        const pageInfo = entry.page ? ` (${escapeHtml(entry.page)})` : "";
+        const lines = doc.splitTextToSize(raw + pageInfo, 82);
+        const needed = lines.length * 5.5 + 6;
+        if (y + needed > 280) {
+          doc.addPage();
+          y = 22;
+        }
+        doc.text(lines, colX, y);
+        y += needed;
+      });
+    }
     const safeFile = sanitizeFilename((currentAssignment && currentAssignment.title) || "journal");
     doc.save(`DEJ_${sanitizeFilename(anonymousId)}_${safeFile}.pdf`);
     toast("PDF journal exported!", "success");
@@ -855,4 +1683,8 @@
   } else {
     showAssignmentShelf();
   }
+
+  // Initialize voice dictation (SpeechRecognition) after page loads.
+  initDictation();
+
 })();

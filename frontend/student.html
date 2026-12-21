@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Student Reading Room — DEJ Journal</title>
+  <title>DEJ Journal — Student Workspace</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo-quill.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
       <div class="header-brand-row">
         <img src="assets/logo-quill.svg" alt="DEJ logo" class="header-logo" width="44" height="44">
         <div>
-          <h1>DEJ Reading Room</h1>
+          <h1>DEJ Journal</h1>
           <p class="header-subtitle" id="studentInfo">
             ID: <code id="anonIdDisplay">—</code>
             <span id="classNameDisplay"></span>
@@ -54,78 +54,111 @@
 
       <!-- Active Journal Workspace -->
       <div id="journalWorkspace" class="student-main hidden">
-        <!-- Left: Text + Steps -->
+        <!-- Step 0: Path Picker (overlay until a path is locked) -->
+        <div id="pathPickerOverlay" class="path-picker hidden" role="dialog" aria-modal="true" aria-labelledby="pathPickerHeading">
+          <div class="path-picker-sheet">
+            <div class="path-picker-head">
+              <h2 id="pathPickerHeading">Choose how you'll respond</h2>
+              <p class="small">Pick a path. Once chosen, it's locked for this journal.</p>
+            </div>
+            <div class="path-picker-grid" id="pathPickerGrid"></div>
+            <p class="small path-picker-note" id="pathPickerNote"></p>
+          </div>
+        </div>
+
+        <!-- Left: Text + Respond + Annotate -->
         <div class="panel text-panel">
           <div class="panel-header">
             <div>
               <h2 id="panelTitle">Reading</h2>
               <p class="reading-meta" id="readingMeta"></p>
             </div>
-            <span class="status-badge started" id="stepBadge">Step 1: Reading Check</span>
+            <span class="status-badge started" id="stepBadge">Step 0: Choose Path</span>
           </div>
 
-          <!-- Text excerpt -->
+          <!-- Text excerpt (highlight-to-cite) -->
           <div class="text-excerpt" id="textExcerpt" aria-label="Reading passage">
-            <p class="empty">Loading text...</p>
+            <p class="empty">Loading passage...</p>
           </div>
 
-          <!-- Reading Check -->
-          <section id="readingCheckSection" class="section" aria-labelledby="rcHeading">
-            <div class="section-head">
-              <img src="assets/motif-hourglass.svg" alt="" width="28" height="28">
-              <h3 id="rcHeading">Reading Check</h3>
-            </div>
-            <p class="small">Answer these briefly to show you've read the text and unlock Socratic dialogue.</p>
-            <div id="readingCheckQuestions"></div>
-            <button type="button" class="btn btn-forest btn-auto" id="submitReadingCheck">Submit Reading Check</button>
-            <div id="readingCheckFeedback" class="hidden"></div>
-          </section>
+          <!-- Cite bar: highlight-to-cite + book page slot -->
+          <div class="cite-bar hidden" id="citeBar">
+            <span class="cite-badge" id="citeStatus">&#10003; In text</span>
+            <span class="cite-divider">|</span>
+            <label for="citePage" class="sr-only">Book page</label>
+            <input type="text" id="citePage" maxlength="30" placeholder="Book page p.X">
+            <button type="button" class="btn btn-secondary btn-sm" id="useQuoteBtn">Use this quote</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="clearCiteBtn">Clear</button>
+          </div>
 
-          <!-- Socratic Dialogue -->
-          <section id="socraticSection" class="section hidden" aria-labelledby="socraticHeading">
-            <div class="section-head">
-              <img src="assets/motif-mirrorball.svg" alt="" width="28" height="28">
-              <h3 id="socraticHeading">Socratic Dialogue</h3>
-            </div>
-            <p class="small">Respond to the question and follow-ups (4 student turns to complete your journal).</p>
-            <div id="dialogueContainer" aria-live="polite"></div>
-            <div id="aiQuestionDisplay"></div>
-            <div class="form-group">
-              <label for="studentDialogueResponse">Your Response</label>
-              <textarea id="studentDialogueResponse" rows="3" maxlength="2000" placeholder="Share your interpretation and cite a detail from the passage..."></textarea>
-            </div>
-            <button type="button" class="btn btn-primary btn-auto" id="sendDialogueTurn">Send Response</button>
-          </section>
-
-          <!-- Annotation Tools -->
-          <section id="annotationSection" class="section hidden" aria-labelledby="annotateHeading">
+          <!-- Respond: path-based questions (open-ended + MCQ cards) + reading check -->
+          <section id="respondSection" class="section hidden" aria-labelledby="respondHeading">
             <div class="section-head">
               <img src="assets/motif-stitched-bolt.svg" alt="" width="28" height="28">
-              <h3 id="annotateHeading">This Is Me Annotating</h3>
+              <h3 id="respondHeading">Respond to the passage</h3>
             </div>
-            <p class="small">Highlight any phrase in the passage above to capture a quote, then add your analysis below.</p>
-            <div class="annotation-tools">
-              <button type="button" class="btn btn-secondary btn-auto" id="voiceBtn">Record Voice Note</button>
-              <span id="voiceStatus" class="small"></span>
+            <div id="respondProgress" class="respond-progress hidden"></div>
+            <div id="questionsContainer"></div>
+            <div class="form-group" style="margin-top:14px;">
+              <button type="button" class="btn btn-forest btn-auto" id="submitReadingCheck">Submit Reading Check</button>
             </div>
+            <div id="readingCheckFeedback" class="hidden"></div>
+
+            <!-- Dialogue follow-ups (shown after reading check, up to 4 turns) -->
+            <div id="dialogueFollowup" class="hidden" style="margin-top:18px;">
+              <div class="section-head" style="margin-top:10px;">
+                <h4 style="margin:0 0 8px;">Continue the conversation</h4>
+              </div>
+              <div id="aiQuestionDisplay"></div>
+              <div class="form-group">
+                <textarea id="studentDialogueResponse" rows="3" maxlength="4000" placeholder="Share your interpretation and cite a detail from the passage..."></textarea>
+              </div>
+              <button type="button" class="btn btn-primary btn-auto" id="sendDialogueTurn">Send Response</button>
+              <div id="dialogueProgress" class="respond-progress" style="margin-top:8px;"></div>
+            </div>
+          </section>
+
+          <!-- Voice dictation orb (WisprFlow style, floating) -->
+          <div id="voiceOrb" class="voice-orb hidden" aria-label="Voice dictation" role="button" tabindex="0" title="Press Ctrl+Space to dictate">
+            <span class="orb-ring"></span>
+            <span class="orb-dot"></span>
+            <span class="orb-label" id="voiceOrbLabel">Dictate</span>
+          </div>
+
+          <!-- Editable transcript panel (voice dictation) -->
+          <div id="transcriptPanel" class="transcript-panel hidden">
+            <div class="transcript-head">
+              <h4>Spoken transcript</h4>
+              <button type="button" class="btn btn-secondary btn-sm" id="clearTranscriptBtn">Clear</button>
+            </div>
+            <textarea id="dictationTranscript" rows="3" placeholder="Your spoken words appear here. Edit freely, then insert into your answer."></textarea>
+            <div class="transcript-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="insertTranscriptBtn">Insert into answer</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="appendTranscriptBtn">Append</button>
+            </div>
+          </div>
+
+          <!-- Annotations (highlight-to-cite + book page) -->
+          <section id="annotationSection" class="section hidden" aria-labelledby="annotateHeading">
+            <div class="section-head">
+              <img src="assets/motif-scarf.svg" alt="" width="28" height="28">
+              <h3 id="annotateHeading">Journal Entries</h3>
+            </div>
+            <p class="small">Highlight a phrase to cite it, add your analysis, and note the book page.</p>
             <div class="form-group">
-              <label for="quoteText">Selected Quote <span style="font-weight:400; color:var(--ink-muted);">(auto-captured when you highlight text)</span></label>
-              <input type="text" id="quoteText" readonly placeholder="Highlight text in the passage above">
+              <label for="annotationText">Your Analysis</label>
+              <textarea id="annotationText" rows="3" maxlength="2000" placeholder="What motif, diction choice, or tone shift stands out here?"></textarea>
             </div>
             <div class="form-row">
               <div class="form-group">
-                <label for="quotePage">Page / Line Number</label>
+                <label for="quotePage">Book Page / Line</label>
                 <input type="text" id="quotePage" maxlength="30" placeholder="e.g. p. 42 or line 7">
               </div>
               <div class="form-group" style="display:flex; align-items:flex-end;">
                 <button type="button" class="btn btn-secondary" id="clearQuoteBtn">Clear Quote</button>
               </div>
             </div>
-            <div class="form-group">
-              <label for="annotationText">Your Annotation / Analysis</label>
-              <textarea id="annotationText" rows="3" maxlength="2000" placeholder="What motif, diction choice, or tone shift stands out here?"></textarea>
-            </div>
-            <button type="button" class="btn btn-primary btn-auto" id="saveAnnotation">Save Annotation &amp; Quote</button>
+            <button type="button" class="btn btn-primary btn-auto" id="saveAnnotation">Save Entry</button>
           </section>
 
           <!-- Saved Entries -->
@@ -138,36 +171,39 @@
           </section>
         </div>
 
-        <!-- Right: Progress Rail -->
-        <aside class="panel progress-panel" aria-label="Progress and grade dispute">
+        <!-- Right: Progress Rail + Actions (sticky on desktop) -->
+        <aside class="panel progress-panel" aria-label="Journal progress and submission">
           <div>
             <h2 style="font-size:1.25rem; margin-bottom:12px;">Journal Progress</h2>
             <div class="progress-card">
               <div class="progress-item">
-                <span class="label">Reading Check</span>
-                <span class="value" id="progressReading">Pending</span>
+                <span class="label">Path</span>
+                <span class="value" id="progressPath">—</span>
               </div>
               <div class="progress-item">
-                <span class="label">Dialogue Turns</span>
-                <span class="value" id="progressDialogue">0/4</span>
+                <span class="label">Questions</span>
+                <span class="value" id="progressQuestions">0/0</span>
               </div>
               <div class="progress-item">
-                <span class="label">Annotations</span>
-                <span class="value" id="progressAnnotations">0</span>
+                <span class="label">Entries</span>
+                <span class="value" id="progressEntries">0</span>
               </div>
               <div class="progress-item">
                 <span class="label">Quotes</span>
                 <span class="value" id="progressQuotes">0</span>
               </div>
               <div class="progress-item">
-                <span class="label">AI Confidence</span>
-                <span class="value" id="progressConfidence">—</span>
-              </div>
-              <div class="progress-item">
                 <span class="label">Final Grade</span>
                 <span class="value" id="progressGrade">—</span>
               </div>
             </div>
+          </div>
+
+          <div class="submit-card">
+            <h3>Finish Your Journal</h3>
+            <p class="small">Review your work, add a seminar question, and submit to your teacher.</p>
+            <button type="button" class="btn btn-primary btn-auto" id="openReviewBtn" disabled>Review &amp; Submit DEJ</button>
+            <p id="submitHint" class="small hidden" style="margin-top:8px;">Complete your questions and entries to unlock submission.</p>
           </div>
 
           <div class="dispute-card">
@@ -186,6 +222,84 @@
         </aside>
       </div>
     </main>
+
+    <!-- Mobile bottom tabs (desktop: hidden; sticky 2-col split instead) -->
+    <nav id="mobileTabs" class="mobile-tabs hidden" aria-label="Workspace navigation">
+      <a href="#" class="tab mobile-tab active" data-tab="read">Read</a>
+      <a href="#" class="tab mobile-tab" data-tab="respond">Respond</a>
+      <a href="#" class="tab mobile-tab" data-tab="annotate">Annotate</a>
+      <a href="#" class="tab mobile-tab" data-tab="submit">Submit</a>
+    </nav>
+
+    <!-- Review & Submit DEJ Modal -->
+    <div id="reviewModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reviewModalHeading">
+      <div class="modal-backdrop" id="reviewBackdrop"></div>
+      <div class="modal-panel" id="reviewPanel">
+        <div class="modal-header">
+          <h2 id="reviewModalHeading">Review &amp; Submit DEJ</h2>
+          <button type="button" class="btn-close" id="closeReviewBtn">&times;</button>
+        </div>
+        <div class="modal-body" id="reviewBody"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-auto" id="closeReviewDraftBtn">Keep Drafting</button>
+          <button type="button" class="btn btn-primary btn-auto" id="submitDejBtn">Submit to Teacher</button>
+        </div>
+        <div id="reviewStatus" class="hidden" style="margin-top:10px;"></div>
+      </div>
+    </div>
+
+    <!-- Submission result / grade card -->
+    <div id="submitResult" class="hidden">
+      <section class="card result-card">
+        <div class="card-header-row">
+          <h2>Journal Submitted</h2>
+        </div>
+        <div class="result-summary">
+          <div class="result-item">
+            <span class="label">Final Grade</span>
+            <span class="value" id="resultGrade">—</span>
+          </div>
+          <div class="result-item">
+            <span class="label">DEJ Score</span>
+            <span class="value" id="resultDejScore">—</span>
+          </div>
+          <div class="result-item">
+            <span class="label">Quiz Points</span>
+            <span class="value" id="resultQuizPoints">—</span>
+          </div>
+          <div class="result-item">
+            <span class="label">Path</span>
+            <span class="value" id="resultPath">—</span>
+          </div>
+        </div>
+        <div class="result-actions">
+          <button type="button" class="btn btn-primary btn-auto" id="takeQuizBtn" hidden>Take Quiz (+1 pt)</button>
+          <button type="button" class="btn btn-secondary btn-auto" id="downloadSubmitPdfBtn">Export PDF</button>
+          <button type="button" class="btn btn-secondary btn-auto" id="backToShelfResultBtn">All Assignments</button>
+        </div>
+        <div id="resultQuizInfo" class="hidden">
+          <p class="small">Quiz: pass/fail only, max +1 point. Available now (typed path).</p>
+        </div>
+      </section>
+    </div>
+
+    <!-- Quiz panel (shown inside submit result, typed path only) -->
+    <div id="quizPanel" class="hidden">
+      <section class="card quiz-card">
+        <div class="card-header-row">
+          <h2>Reading Quiz</h2>
+          <span class="status-badge" id="quizBadge">Pass/Fail</span>
+        </div>
+        <p class="small">Answer every MCQ. Pass = all correct (+1 point). No per-question feedback.</p>
+        <div id="quizProgress" class="respond-progress"></div>
+        <div id="quizQuestions"></div>
+        <div class="quiz-actions">
+          <button type="button" class="btn btn-primary btn-auto" id="submitQuizBtn" disabled>Submit Quiz</button>
+          <button type="button" class="btn btn-secondary btn-auto" id="skipQuizBtn">Skip Quiz</button>
+        </div>
+        <div id="quizResult" class="hidden"></div>
+      </section>
+    </div>
 
     <footer class="site-footer">
       <p class="literary-quip" id="literaryQuip">Long story short, I survived the Socratic dialogue.</p>
