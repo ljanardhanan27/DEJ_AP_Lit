@@ -340,8 +340,6 @@ def _parse_and_validate_questions(raw: str, field_name: str) -> str:
             if not isinstance(feedback, str):
                 raise HTTPException(status_code=400, detail=f"Each MCQ in {field_name} must have a string feedback")
             f_clean = CONTROL_CHARS_RE.sub("", feedback).strip()
-            if not f_clean:
-                raise HTTPException(status_code=400, detail=f"Each MCQ in {field_name} must have non-empty feedback")
             if len(f_clean) > 500:
                 raise HTTPException(status_code=400, detail=f"Feedback in {field_name} must be 500 characters or fewer")
             normalized.append({
@@ -1744,10 +1742,12 @@ def choose_student_path(
         subset_mcqs = []
         for mcq in random.sample(mcq_pool, min(3, len(mcq_pool))) if mcq_pool else []:
             options = list(mcq.get("options", []))
-            correct_index = mcq.get("correct_index", 0)
-            correct_option = options[correct_index] if isinstance(correct_index, int) and 0 <= correct_index < len(options) else None
+            correct_index = mcq.get("correct_index")
+            if isinstance(correct_index, bool) or not isinstance(correct_index, int) or not (0 <= correct_index <= 3):
+                raise HTTPException(status_code=400, detail="Each MCQ must have a valid correct_index (0-3)")
+            correct_option = options[correct_index]
             random.shuffle(options)
-            display_index = options.index(correct_option) if correct_option in options else 0
+            display_index = options.index(correct_option)
             subset_mcqs.append({
                 "id": mcq["id"],
                 "question": mcq["question"],
@@ -1824,6 +1824,10 @@ def submit_quiz(
     chosen_path = voice_ann.get("chosen_path")
     if not chosen_path:
         raise HTTPException(status_code=400, detail="Choose a path before taking the quiz")
+
+    # Quiz is only meaningful on the typed path (voice_2 stores 0 MCQs).
+    if chosen_path != "typed":
+        raise HTTPException(status_code=400, detail="Quiz is only available on the typed path")
 
     # Idempotent: a submitted quiz is not re-graded and cannot award points twice.
     prev_quiz = voice_ann.get("quiz")

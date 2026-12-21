@@ -1138,6 +1138,70 @@ class TestSecurityAndFlows(unittest.TestCase):
         # Student B cannot quiz on Student A's submission.
         self.assertEqual(self.client.post(f"/api/student/submissions/{sub_a}/quiz", data={"answers": json.dumps([])}, headers=stu_b_h).status_code, 404)
 
+    def test_choose_path_rejects_invalid_correct_index(self):
+        # FIX #1: choose-path must 400 when an MCQ's correct_index is not a valid int in range,
+        # instead of silently defaulting correct_display_index to 0.
+        t_h, cls, txt, _ = self._seed_teacher_class_text_assignment("teacher_idx")
+        db = database.SessionLocal()
+        try:
+            class_obj = db.query(models.Class).filter(models.Class.id == cls["id"]).first()
+            teacher_id = class_obj.teacher_id
+            assign = models.Assignment(
+                title="Bad Index MCQ",
+                text_id=txt["id"],
+                class_id=cls["id"],
+                teacher_id=teacher_id,
+                reading_check_questions=json.dumps(
+                    [{"id": 1, "question": "Q?", "options": ["a", "b", "c", "d"], "correct_index": 9, "feedback": "fb"}]
+                ),
+                socratic_questions=json.dumps([]),
+                unit_id="unit-idx-bad",
+                is_active=True,
+            )
+            db.add(assign)
+            db.commit()
+            assign_id = assign.id
+        finally:
+            db.close()
+
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self.client.post(f"/api/student/assignments/{assign_id}/start", headers=stu_h).json()["id"]
+        r = self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self.assertEqual(r.status_code, 400, r.text)
+
+    def test_quiz_voice_2_path_rejected_no_mcqs(self):
+        # FIX #2: quiz on voice_2 path (0 MCQs) must be rejected 400/409, not silently fail.
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=stu_h).json()["id"]
+        self.client.post(
+            f"/api/student/submissions/{sub_id}/reading-check",
+            data={"answers": json.dumps([{"question": "Q", "answer": "A"}])},
+            headers=stu_h,
+        )
+        for i in range(4):
+            self.client.post(
+                f"/api/student/submissions/{sub_id}/dialogue",
+                data={"turn": json.dumps({"response": f"Insight {i}"})},
+                headers=stu_h,
+            )
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "voice_2"}, headers=stu_h)
+        r = self.client.post(f"/api/student/submissions/{sub_id}/quiz", data={"answers": json.dumps([])}, headers=stu_h)
+        self.assertIn(r.status_code, (400, 409), r.text)
+
+    def test_create_assignment_accepts_mcq_with_empty_feedback(self):
+        # FIX #3: empty MCQ feedback ("") must be accepted; only string type + <=500 chars validated.
+        t_h, cls, txt, _ = self._seed_teacher_class_text_assignment()
+        mcq_payload = json.dumps(
+            [{"id": 1, "question": "What month is it?", "options": ["November", "December", "January", "October"], "correct_index": 0, "feedback": ""}]
+        )
+        r = self.client.post(
+            "/api/teacher/assignments",
+            data={"title": "Empty Feedback MCQ", "text_id": txt["id"], "class_id": cls["id"], "reading_check_questions": mcq_payload, "socratic_questions": "[]"},
+            headers=t_h,
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+
     # ---------- 7. Rate Limiting (run last) ----------
     def test_z_rate_limiting_triggers_429(self):
         codes = []
