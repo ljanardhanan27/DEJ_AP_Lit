@@ -169,3 +169,12 @@ class TestCheckSubstantiveResponse:
     def test_blocked_empty_response(self):
         assert ai_providers.check_substantive_response("")[0] is False
         assert ai_providers.check_substantive_response("   ")[0] is False
+
+    def test_verify_quote_normalizes_curly_quotes_and_dashes(self):
+        long_passage = (
+            "In the quiet cabin near the willow trees, Victor waited all winter. "
+            'He whispered, "It was the best of times - truly unforgettable." '
+            "The snow kept falling until morning light touched the mountain ridge."
+        )
+        res = ai_providers.verify_quote_in_passage("“It was the best of times — truly unforgettable.”", long_passage)
+        assert res["status"] == "verified", res

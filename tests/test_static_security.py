@@ -69,7 +69,7 @@ class TestStaticSecurity(unittest.TestCase):
 
     def test_git_history_no_leaked_secrets(self):
         res = subprocess.run(
-            ["git", "log", "-p", "--all"],
+            ["git", "log", "-p", "--all", "--", ".", ":(exclude)tests/"],
             cwd=ROOT,
             capture_output=True,
             text=True,

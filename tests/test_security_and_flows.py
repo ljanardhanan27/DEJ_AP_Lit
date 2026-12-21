@@ -996,7 +996,7 @@ class TestSecurityAndFlows(unittest.TestCase):
         r = self.client.get(f"/api/student/assignments/{assign['id']}", headers=stu_h)
         self.assertEqual(r.status_code, 200, r.text)
         data = r.json()
-        self.assertEqual(data["available_paths"], ["voice_2", "typed"])
+        self.assertEqual(data["available_paths"], ["voice_2", "mix_1_3", "mcq_6"])
         self.assertIsNone(data["chosen_path"])
         self.assertEqual(data["assigned_subset"], [])
         for mcq in data["assignment"]["reading_check_questions"]:
@@ -1575,6 +1575,62 @@ class TestSecurityAndFlows(unittest.TestCase):
             "Flags", "Seminar Question", "Completed At",
         ):
             self.assertIn(col, header, f"Missing column {col!r} in {header}")
+
+    # ---------- 9. 3-Path equal-value submit, curly quotes, zero-key-leak ----------
+    def test_three_paths_mix_and_mcq6_submit_without_deadlock(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        # mix_1_3: 1 open + 3 MCQs, submit directly from 'started' without legacy reading check
+        _, stu_mix_h = self._join_student(cls["class_code"])
+        sub_mix = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=stu_mix_h).json()["id"]
+        r_cp = self.client.post(f"/api/student/submissions/{sub_mix}/choose-path", data={"path": "mix_1_3"}, headers=stu_mix_h)
+        self.assertEqual(r_cp.status_code, 200, r_cp.text)
+        cp = r_cp.json()
+        self.assertEqual(len(cp["questions"]["open"]), 1)
+        self.assertEqual(len(cp["questions"]["mcqs"]), 3)
+        for m in cp["questions"]["mcqs"]:
+            self.assertNotIn("correct_index", m)
+            self.assertNotIn("correct_display_index", m)
+        open_q = cp["questions"]["open"][0]
+        r_sub = self.client.post(
+            f"/api/student/submissions/{sub_mix}/submit",
+            data={
+                "open_responses": json.dumps({str(open_q["id"]): "Victor abandons the creature immediately after bringing it to life because he judges outward appearance over moral duty."}),
+                "mcq_answers": json.dumps([{"id": m["id"], "answer_index": 0} for m in cp["questions"]["mcqs"]]),
+                "quote": "It was on a dreary night of November",
+                "page": "34",
+                "themes": "ambition, isolation",
+                "seminar_question": "Who bears greater moral responsibility?",
+            },
+            headers=stu_mix_h,
+        )
+        self.assertEqual(r_sub.status_code, 200, r_sub.text)
+        sd = r_sub.json()
+        self.assertEqual(sd["status"], "completed")
+        self.assertEqual(sd["mcq_total"], 3)
+        self.assertEqual(sd["themes"], "ambition, isolation")
+        self.assertEqual(sd["seminar_question"], "Who bears greater moral responsibility?")
+        self.assertLessEqual(sd["final_grade"], 10)
+
+        # mcq_6: 0 open + 6 MCQs, submit directly from 'started'
+        _, stu_6_h = self._join_student(cls["class_code"])
+        sub_6 = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=stu_6_h).json()["id"]
+        r_6 = self.client.post(f"/api/student/submissions/{sub_6}/choose-path", data={"path": "mcq_6"}, headers=stu_6_h)
+        self.assertEqual(r_6.status_code, 200, r_6.text)
+        c6 = r_6.json()
+        self.assertEqual(len(c6["questions"]["open"]), 0)
+        self.assertEqual(len(c6["questions"]["mcqs"]), 6)
+        r_6_sub = self.client.post(
+            f"/api/student/submissions/{sub_6}/submit",
+            data={
+                "mcq_answers": json.dumps([{"id": m["id"], "answer_index": 0} for m in c6["questions"]["mcqs"]]),
+                "quote": "dreary night",
+                "page": "34",
+            },
+            headers=stu_6_h,
+        )
+        self.assertEqual(r_6_sub.status_code, 200, r_6_sub.text)
+        self.assertEqual(r_6_sub.json()["mcq_total"], 6)
+        self.assertEqual(r_6_sub.json()["status"], "completed")
 
     # ---------- 7. Rate Limiting (run last) ----------
     def test_z_rate_limiting_triggers_429(self):

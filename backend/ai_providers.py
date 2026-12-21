@@ -64,10 +64,15 @@ _VERBATIM_QUESTION_SHARE = 0.70  # question text may not exceed this share of th
 
 
 def _normalize_text(value: str) -> str:
-    """Lowercase, strip control characters, collapse whitespace for substring matching."""
+    """Lowercase, normalize curly quotes/dashes, strip control chars, collapse whitespace."""
     if value is None:
         return ""
     text = _CONTROL_CHARS_RE.sub("", str(value))
+    text = (
+        text.replace("\u201c", '"').replace("\u201d", '"')
+        .replace("\u2018", "'").replace("\u2019", "'")
+        .replace("\u2013", "-").replace("\u2014", "-")
+    )
     text = " ".join(text.split())
     return text.strip().lower()
 

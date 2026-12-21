@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pypdf import PdfReader
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -78,24 +78,23 @@ DEFAULT_LOCAL_ORIGINS = [
 Base.metadata.create_all(bind=engine)
 
 
-# --- Migration: add role column if it doesn't exist (SQLite) ---
+# --- Migration: add missing columns safely on SQLite and PostgreSQL ---
 def run_migrations():
     try:
-        with engine.connect() as conn:
-            result = conn.execute(text("PRAGMA table_info(teachers)"))
-            columns = [row[1] for row in result.fetchall()]
-            if "role" not in columns:
-                conn.execute(text("ALTER TABLE teachers ADD COLUMN role VARCHAR(20) DEFAULT 'teacher'"))
-                conn.commit()
-            # Task 4: cached question bank columns on texts (Postgres uses create_all).
-            result = conn.execute(text("PRAGMA table_info(texts)"))
-            columns = [row[1] for row in result.fetchall()]
-            for col in ("reading_check_questions", "socratic_questions"):
-                if col not in columns:
-                    conn.execute(text(f"ALTER TABLE texts ADD COLUMN {col} TEXT"))
-            conn.commit()
-    except Exception:
-        pass  # Migration may already be applied, Postgres handles schema via create_all
+        inspector = inspect(engine)
+        existing_tables = set(inspector.get_table_names())
+        with engine.begin() as conn:
+            if "teachers" in existing_tables:
+                teacher_cols = {c["name"] for c in inspector.get_columns("teachers")}
+                if "role" not in teacher_cols:
+                    conn.execute(text("ALTER TABLE teachers ADD COLUMN role VARCHAR(20) DEFAULT 'teacher'"))
+            if "texts" in existing_tables:
+                text_cols = {c["name"] for c in inspector.get_columns("texts")}
+                for col in ("reading_check_questions", "socratic_questions"):
+                    if col not in text_cols:
+                        conn.execute(text(f"ALTER TABLE texts ADD COLUMN {col} TEXT"))
+    except Exception as exc:
+        logger.warning("Startup migration check failed (%s)", type(exc).__name__)
 
 
 run_migrations()
@@ -1089,11 +1088,12 @@ def generate_questions(
         mcqs = []
     if not isinstance(opens, list):
         opens = []
-    # Guarantee the advertised sizes even if the bank is unexpectedly short.
-    while len(mcqs) < 20:
-        mcqs.append({"id": len(mcqs) + 1, "question": "What detail stands out in this passage?", "options": ["A detail from the text", "A detail not in the text", "The author's biography", "The publication date"], "correct_index": 0, "feedback": "Use only what the passage states."})
-    while len(opens) < 10:
-        opens.append({"id": len(opens) + 1, "question": "What stands out to you most in this passage, and why?", "focus": "initial response"})
+
+    raw_source = bank.get("source", "ai") if isinstance(bank, dict) else "fallback"
+    if len(mcqs) < 20 or len(opens) < 10:
+        source = "partial" if (mcqs or opens) else "fallback"
+    else:
+        source = raw_source
 
     text_obj.reading_check_questions = json.dumps(mcqs)
     text_obj.socratic_questions = json.dumps(opens)
@@ -1101,7 +1101,9 @@ def generate_questions(
     return {
         "reading_check_questions": mcqs,
         "socratic_questions": opens,
-        "source": bank.get("source", "ai") if isinstance(bank, dict) else "ai",
+        "mcq_count": len(mcqs),
+        "open_count": len(opens),
+        "source": source,
     }
 
 
@@ -1713,20 +1715,27 @@ def get_student_assignment(
     # voice_annotations once the student locks a path. Empty until chosen.
     chosen_path: Optional[str] = None
     assigned_subset: List[Dict[str, Any]] = []
+    assigned_open: List[Dict[str, Any]] = []
+    assigned_mcqs: List[Dict[str, Any]] = []
+    saved_themes: Optional[str] = None
+    saved_seminar_q: Optional[str] = None
     if submission and submission.voice_annotations:
         try:
             voice_ann = json.loads(decrypt_value(submission.voice_annotations))
             if isinstance(voice_ann, dict):
                 chosen_path = voice_ann.get("chosen_path")
+                saved_themes = voice_ann.get("themes")
+                saved_seminar_q = voice_ann.get("seminar_question")
                 subset = voice_ann.get("subset")
                 if isinstance(subset, dict):
-                    assigned_subset = (
-                        _strip_answer_key(subset.get("open", []))
-                        + _strip_answer_key(subset.get("mcqs", []))
-                    )
+                    assigned_open = _strip_answer_key(subset.get("open", []))
+                    assigned_mcqs = _strip_answer_key(subset.get("mcqs", []))
+                    assigned_subset = assigned_open + assigned_mcqs
         except Exception:
             chosen_path = None
             assigned_subset = []
+            assigned_open = []
+            assigned_mcqs = []
 
     return {
         "assignment": {
@@ -1738,9 +1747,12 @@ def get_student_assignment(
             "reading_check_questions": _strip_answer_key(reading_check_qs) if isinstance(reading_check_qs, list) else [],
             "socratic_questions": socratic_qs if isinstance(socratic_qs, list) else [],
         },
-        "available_paths": ["voice_2", "typed"],
+        "available_paths": ["voice_2", "mix_1_3", "mcq_6"],
         "chosen_path": chosen_path,
         "assigned_subset": assigned_subset,
+        "assigned_questions": {"open": assigned_open, "mcqs": assigned_mcqs},
+        "seminar_question": saved_seminar_q,
+        "themes": saved_themes,
         "submission": {
             "id": submission.id if submission else None,
             "status": submission.status if submission else None,
@@ -2065,8 +2077,8 @@ def choose_student_path(
         raise HTTPException(status_code=403, detail="Not in this class")
 
     clean_path = (path or "").strip()
-    if clean_path not in ("voice_2", "typed"):
-        raise HTTPException(status_code=400, detail="path must be 'voice_2' or 'typed'")
+    if clean_path not in ("voice_2", "mix_1_3", "mcq_6", "typed"):
+        raise HTTPException(status_code=400, detail="path must be 'voice_2', 'mix_1_3', 'mcq_6', or 'typed'")
 
     # Lock once: a path can only be chosen per submission (no re-roll/switch).
     existing_va = {}
@@ -2087,16 +2099,21 @@ def choose_student_path(
     if not isinstance(reading_qs, list):
         reading_qs = []
 
+    mcq_count_needed = 0
     if clean_path == "voice_2":
-        # voice path: 2 open-ended questions, no MCQs.
         open_qs = random.sample(socratic_qs, min(2, len(socratic_qs))) if socratic_qs else []
-        subset_mcqs = []
+    elif clean_path == "mcq_6":
+        open_qs = []
+        mcq_count_needed = 6
     else:
-        # typed path: 1 open-ended + 3 MCQs, options shuffled server-side.
+        # mix_1_3 (and legacy alias 'typed'): 1 open-ended + 3 MCQs
         open_qs = random.sample(socratic_qs, min(1, len(socratic_qs))) if socratic_qs else []
-        mcq_pool = [q for q in reading_qs if isinstance(q, dict) and "options" in q]
-        subset_mcqs = []
-        for mcq in random.sample(mcq_pool, min(3, len(mcq_pool))) if mcq_pool else []:
+        mcq_count_needed = 3
+
+    mcq_pool = [q for q in reading_qs if isinstance(q, dict) and "options" in q]
+    subset_mcqs = []
+    if mcq_count_needed > 0 and mcq_pool:
+        for mcq in random.sample(mcq_pool, min(mcq_count_needed, len(mcq_pool))):
             options = list(mcq.get("options", []))
             correct_index = mcq.get("correct_index")
             if isinstance(correct_index, bool) or not isinstance(correct_index, int) or not (0 <= correct_index <= 3):
@@ -2131,7 +2148,7 @@ def choose_student_path(
     ]
     return {
         "chosen_path": clean_path,
-        "available_paths": ["voice_2", "typed"],
+        "available_paths": ["voice_2", "mix_1_3", "mcq_6"],
         "questions": {
             "open": subset["open"],
             "mcqs": clean_mcqs,
@@ -2249,14 +2266,18 @@ def submit_quiz(
 def submit_submission(
     submission_id: int,
     seminar_question: Optional[str] = Form(None),
+    themes: Optional[str] = Form(None),
+    quote: Optional[str] = Form(None),
+    page: Optional[str] = Form(None),
+    open_responses: Optional[str] = Form(None),
+    mcq_answers: Optional[str] = Form(None),
     anonymous_id: Optional[str] = Form(None),
     student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    """Finalize a submission: validate DEJ completion + path, compute formulatic
-    grade (DEJ up to 9 + quiz pass 1 = 10 max), elapsed_seconds, paste/edit
-    flags, and lock status='completed'. Idempotent: re-submit returns the same
-    locked grade."""
+    """Finalize a submission across all paths, persisting Review modal edits,
+    quotes, themes, and seminar question; grading MCQs strictly server-side;
+    and locking idempotently so teacher grade overrides are preserved."""
     _verify_optional_anonymous_id(student, anonymous_id)
 
     submission = db.query(Submission).filter(
@@ -2272,17 +2293,13 @@ def submit_submission(
     if student.class_id != assignment.class_id:
         raise HTTPException(status_code=403, detail="Not in this class")
 
-    # DEJ must be submitted (dialogue complete) before final submission.
-    if submission.status != "completed":
-        raise HTTPException(status_code=409, detail="DEJ must be submitted before final submission")
-
     voice_ann = _voice_ann_dict(submission)
     chosen_path = voice_ann.get("chosen_path")
     if not chosen_path:
         raise HTTPException(status_code=400, detail="Choose a path before submitting")
 
-    # FIX #2: once locked, re-submit returns the stored grade without recomputing,
-    # preserving the teacher's grade_override / final_grade.
+    # Once locked, re-submit returns the stored grade without recomputing,
+    # preserving teacher grade_override / final_grade.
     submitted_info = voice_ann.get("submitted")
     if isinstance(submitted_info, dict):
         return {
@@ -2290,43 +2307,163 @@ def submit_submission(
             "final_grade": submission.final_grade,
             "dej_score": int(submitted_info.get("dej_score", 0)),
             "quiz_points": int(submitted_info.get("quiz_points", 0)),
+            "mcq_correct": submitted_info.get("mcq_correct"),
+            "mcq_total": submitted_info.get("mcq_total"),
             "elapsed_seconds": int(submitted_info.get("elapsed_seconds", 0)),
             "flags": submitted_info.get("flags", {}),
             "breakdown": {},
             "chosen_path": chosen_path,
+            "themes": voice_ann.get("themes"),
+            "seminar_question": voice_ann.get("seminar_question"),
         }
 
-    # Passage text for quote verification (substring check).
+    # Legacy 'typed' path preserves existing contract (requires completed DEJ first).
+    if chosen_path == "typed" and submission.status != "completed":
+        raise HTTPException(status_code=409, detail="DEJ must be submitted before final submission")
+
     text_obj = db.query(ReadingText).filter(ReadingText.id == assignment.text_id).first()
     passage_text = text_obj.get_content() if text_obj else ""
+    now = datetime.now(timezone.utc)
+    now_ms = int(now.timestamp() * 1000)
+
+    # Persist optional quote + page added in Review modal (deduplicated)
+    clean_quote = CONTROL_CHARS_RE.sub("", str(quote or "")).strip()[:450]
+    clean_page = CONTROL_CHARS_RE.sub("", str(page or "")).strip()[:30]
+    if clean_quote:
+        existing_quotes = _json_list_field(submission, "quotes")
+        if not any(isinstance(q, dict) and str(q.get("quote", "")).strip() == clean_quote for q in existing_quotes):
+            q_check = verify_quote_in_passage(clean_quote, passage_text, clean_page)
+            existing_quotes.append({
+                "type": "quote",
+                "quote": clean_quote,
+                "page": clean_page,
+                "line_hint": q_check.get("line"),
+                "quote_status": q_check.get("status"),
+                "timestamp": now_ms,
+            })
+            submission.quotes = encrypt_value(json.dumps(existing_quotes))
+
+    # Persist optional open-ended responses / typo fixes (student-authored only)
+    subset = voice_ann.get("subset") if isinstance(voice_ann.get("subset"), dict) else {}
+    assigned_open_map = {
+        str(q.get("id")): str(q.get("question", ""))
+        for q in (subset.get("open") or [])
+        if isinstance(q, dict) and "id" in q
+    }
+    if open_responses is not None and str(open_responses).strip():
+        parsed_open = _parse_json_field(open_responses, "open_responses")
+        existing_turns = _json_list_field(submission, "dialogue_turns")
+        if isinstance(parsed_open, dict):
+            for qid, resp in parsed_open.items():
+                if not isinstance(resp, str):
+                    continue
+                clean_resp = CONTROL_CHARS_RE.sub("", resp).strip()[:4000]
+                if not clean_resp:
+                    continue
+                q_key = str(qid)
+                updated = False
+                for t in existing_turns:
+                    if isinstance(t, dict) and t.get("speaker") == "student" and str(t.get("question_id", "")) == q_key:
+                        t["response"] = clean_resp
+                        updated = True
+                        break
+                if not updated and q_key in assigned_open_map:
+                    existing_turns.append({
+                        "speaker": "student",
+                        "question_id": q_key,
+                        "question": assigned_open_map[q_key],
+                        "response": clean_resp,
+                        "timestamp": now_ms,
+                    })
+            submission.dialogue_turns = encrypt_value(json.dumps(existing_turns))
+
+    if seminar_question and str(seminar_question).strip():
+        voice_ann["seminar_question"] = CONTROL_CHARS_RE.sub("", str(seminar_question)).strip()[:1000]
+    if themes and str(themes).strip():
+        voice_ann["themes"] = CONTROL_CHARS_RE.sub("", str(themes)).strip()[:300]
+
+    # Server-side MCQ grading for mix_1_3 / mcq_6 (never leaks answer key)
+    mcq_correct: Optional[int] = None
+    mcq_total: Optional[int] = None
+    if chosen_path in ("mix_1_3", "mcq_6"):
+        assigned_mcqs = [m for m in (subset.get("mcqs") or []) if isinstance(m, dict) and "correct_display_index" in m]
+        correct_by_id = {str(m["id"]): m["correct_display_index"] for m in assigned_mcqs}
+        mcq_total = len(correct_by_id)
+        parsed_mcqs = _parse_json_field(mcq_answers, "mcq_answers") if mcq_answers else []
+        if not isinstance(parsed_mcqs, list):
+            raise HTTPException(status_code=400, detail="mcq_answers must be a JSON array")
+        ans_map = {}
+        for item in parsed_mcqs:
+            if not isinstance(item, dict):
+                continue
+            qid = str(item.get("id", ""))
+            idx = item.get("answer_index", item.get("answer"))
+            if not isinstance(idx, bool) and isinstance(idx, int) and 0 <= idx <= 3:
+                ans_map[qid] = idx
+        mcq_correct = sum(1 for qid, corr in correct_by_id.items() if ans_map.get(qid) == corr)
+        voice_ann["quiz"] = {
+            "correct": mcq_correct,
+            "total": mcq_total,
+            "passed": mcq_total > 0 and mcq_correct == mcq_total,
+            "points_awarded": mcq_correct,
+            "taken_at": now_ms,
+        }
 
     breakdown = _compute_dej_breakdown(submission, passage_text)
     flags = _compute_flags(submission)
 
-    quiz_info = voice_ann.get("quiz")
-    quiz_points = 1 if (isinstance(quiz_info, dict) and bool(quiz_info.get("passed"))) else 0
+    has_seminar_prep = bool(voice_ann.get("seminar_question") or voice_ann.get("themes"))
+    prep_pt = 1 if has_seminar_prep else 0
+    quote_evidence_count = breakdown["verified_quote_count"] + breakdown["book_quote_count"]
 
-    dej_score = int(breakdown["dej_score"])
-    total = min(10, dej_score + quiz_points)  # DEJ up to 9 + quiz 1 = 10 max
+    if chosen_path == "typed":
+        quiz_info = voice_ann.get("quiz")
+        quiz_points = 1 if (isinstance(quiz_info, dict) and bool(quiz_info.get("passed"))) else 0
+        dej_score = int(breakdown["dej_score"])
+        total = min(10, dej_score + quiz_points)
+    elif chosen_path == "voice_2":
+        # 2 substantive open turns (5 pts) + verified/book quotes (4 pts) + seminar Q/themes (1 pt) = 10
+        open_pts = min(5, 3 if breakdown["substantive_turns"] == 1 else (5 if breakdown["substantive_turns"] >= 2 else 0))
+        quote_pts = min(4, breakdown["verified_quote_count"] * 2 + breakdown["book_quote_count"] * 2)
+        if breakdown["verified_quote_count"] == 1 and quote_pts < 3:
+            quote_pts = 3
+        dej_score = open_pts + quote_pts
+        quiz_points = 0
+        total = min(10, dej_score + prep_pt)
+    elif chosen_path == "mix_1_3":
+        # 1 substantive open turn (3 pts) + 3 MCQs (3 pts) + quote (3 pts) + seminar Q/themes (1 pt) = 10
+        open_pts = 3 if breakdown["substantive_turns"] >= 1 else 0
+        mcq_pts = min(3, mcq_correct or 0)
+        quote_pts = 3 if breakdown["verified_quote_count"] >= 1 else (2 if breakdown["book_quote_count"] >= 1 else 0)
+        dej_score = open_pts + quote_pts
+        quiz_points = mcq_pts
+        total = min(10, open_pts + mcq_pts + quote_pts + prep_pt)
+    else:  # mcq_6
+        # 6 MCQs (6 pts) + quote (3 pts) + seminar Q/themes (1 pt) = 10
+        mcq_pts = min(6, mcq_correct or 0)
+        quote_pts = 3 if breakdown["verified_quote_count"] >= 1 else (2 if breakdown["book_quote_count"] >= 1 else 0)
+        dej_score = quote_pts
+        quiz_points = mcq_pts
+        total = min(10, mcq_pts + quote_pts + prep_pt)
 
-    now = datetime.now(timezone.utc)
+    # Lock status='completed' on first submit across all paths
+    submission.status = "completed"
     started_at = _aware_utc(submission.created_at)
     if not submission.completed_at:
         submission.completed_at = now
     finished_at = _aware_utc(submission.completed_at)
     elapsed_seconds = int((finished_at - started_at).total_seconds()) if (started_at and finished_at) else 0
 
-    # Idempotent: store the locked submit result; re-submit returns the same grade.
     voice_ann["submitted"] = {
-        "at": int(now.timestamp() * 1000),
+        "at": now_ms,
         "grade": total,
         "dej_score": dej_score,
         "quiz_points": quiz_points,
+        "mcq_correct": mcq_correct,
+        "mcq_total": mcq_total,
         "elapsed_seconds": elapsed_seconds,
         "flags": flags,
     }
-    if seminar_question and str(seminar_question).strip():
-        voice_ann["seminar_question"] = CONTROL_CHARS_RE.sub("", str(seminar_question)).strip()[:1000]
     submission.voice_annotations = encrypt_value(json.dumps(voice_ann))
     submission.final_grade = total
     db.commit()
@@ -2336,10 +2473,15 @@ def submit_submission(
         "final_grade": total,
         "dej_score": dej_score,
         "quiz_points": quiz_points,
+        "mcq_correct": mcq_correct,
+        "mcq_total": mcq_total,
         "elapsed_seconds": elapsed_seconds,
         "flags": flags,
         "breakdown": breakdown,
         "chosen_path": chosen_path,
+        "themes": voice_ann.get("themes"),
+        "seminar_question": voice_ann.get("seminar_question"),
+        "quote_evidence_count": quote_evidence_count,
     }
 
 

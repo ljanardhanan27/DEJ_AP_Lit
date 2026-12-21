@@ -597,7 +597,17 @@
       const list = Array.isArray(submissions) ? submissions : [];
       container.innerHTML = "";
 
-      container.appendChild(el("h3", { style: "margin-bottom:12px;", text: `Submissions — ${assignmentTitle || `Assignment #${assignmentId}`}` }));
+      container.appendChild(
+        el("div", { style: "display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;" }, [
+          el("h3", { style: "margin:0;", text: `Submissions — ${assignmentTitle || `Assignment #${assignmentId}`}` }),
+          el("button", {
+            type: "button",
+            class: "btn btn-secondary btn-auto",
+            text: "Copy All Seminar Questions",
+            onClick: () => copyAllSeminarQuestions(assignmentId),
+          }),
+        ])
+      );
 
       if (list.length === 0) {
         container.appendChild(el("div", { class: "empty-state", style: "margin-bottom:12px;", text: "No submissions yet." }));
@@ -606,7 +616,7 @@
           const flags = s.flags || {};
           const flagEls = [];
           if (flags.paste) flagEls.push(el("span", { class: "flag paste", title: "Long pasted text detected", text: "Paste" }));
-          if (flags.edit) flagEls.push(el("span", { class: "flag edit", title: "Multiple dialogue turns", text: "Edit" }));
+          if (flags.edit) flagEls.push(el("span", { class: "flag edit", title: "Revised / multiple dialogue turns", text: "Edit" }));
           if (flagEls.length === 0) {
             flagEls.push(el("span", { class: "flag", text: "—" }));
           }
@@ -628,7 +638,7 @@
             type: "button",
             class: "btn-small secondary",
             text: "Grade Override",
-            onClick: () => openGradeOverrideModal(s.id, grade),
+            onClick: () => openGradeOverrideModal(s.id, grade, () => viewSubmissions(assignmentId, assignmentTitle)),
           });
           const copyBtn = el("button", {
             type: "button",
@@ -730,7 +740,7 @@
       const dialogueHtml = (Array.isArray(data.dej.dialogue_turns) ? data.dej.dialogue_turns : []).map((t) =>
         el("p", {}, [
           el("strong", { text: String(t.speaker || "student") + ": " }),
-          String(t.response || ""),
+          String(t.question || t.response || ""),
         ])
       );
 
@@ -773,7 +783,8 @@
         onClick: closeModal,
       }));
     } catch (err) {
-      body.innerHTML = `<p class="status error">${escapeHtml(err.message || "Failed to load DEJ detail.")}</p>`;
+      body.innerHTML = "";
+      body.appendChild(el("p", { class: "status error", text: err.message || "Failed to load DEJ detail." }));
       footer.appendChild(el("button", {
         type: "button",
         class: "btn btn-secondary btn-auto",
@@ -784,7 +795,7 @@
   }
 
   // --- Open Grade Override modal ---
-  async function openGradeOverrideModal(submissionId, currentGrade) {
+  async function openGradeOverrideModal(submissionId, currentGrade, onSaved) {
     const modal = document.getElementById("modal-grade-override");
     const body = document.getElementById("gradeModalBody");
     const backdrop = document.getElementById("gradeModalBackdrop");
@@ -795,7 +806,12 @@
     const submitBtn = document.getElementById("gradeOverrideSubmitBtn");
 
     input.value = currentGrade === "—" ? "" : currentGrade;
-    body.innerHTML = `<p class="small muted">Override the final grade for submission <strong>${escapeHtml(String(submissionId))}</strong>.</p>`;
+    body.innerHTML = "";
+    body.appendChild(el("p", { class: "small muted" }, [
+      "Override the final grade for submission ",
+      el("strong", { text: String(submissionId) }),
+      ".",
+    ]));
     modal.classList.remove("hidden");
 
     const closeModal = () => {
@@ -825,6 +841,7 @@
         });
         toast("Grade overridden.", "success");
         closeModal();
+        if (typeof onSaved === "function") await onSaved();
       } catch (err) {
         toast(err.message || "Grade override failed.", "error");
       } finally {
@@ -837,6 +854,26 @@
     cancelBtn.onclick = closeModal;
     form.removeEventListener("submit", handleSubmit);
     form.addEventListener("submit", handleSubmit);
+  }
+
+  // --- Copy All Seminar Questions (aggregated anonymous sheet) ---
+  async function copyAllSeminarQuestions(assignmentId) {
+    try {
+      const sheet = await apiFetch(`/api/teacher/assignments/${encodeURIComponent(assignmentId)}/seminar-sheet`);
+      const items = Array.isArray(sheet.students) ? sheet.students : [];
+      const lines = items
+        .map((item) => (item && item.seminar_question ? String(item.seminar_question).trim() : ""))
+        .filter(Boolean);
+      if (lines.length === 0) {
+        toast("No seminar questions submitted yet.", "info");
+        return;
+      }
+      const formatted = lines.map((q, i) => `${i + 1}. ${q}`).join("\n");
+      await navigator.clipboard.writeText(formatted);
+      toast(`Copied ${lines.length} anonymous seminar question(s)!`, "success");
+    } catch (err) {
+      toast(err.message || "Could not load seminar sheet.", "error");
+    }
   }
 
   // --- Copy Seminar Questions ---

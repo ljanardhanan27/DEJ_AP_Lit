@@ -178,13 +178,19 @@
   // --- Progress panel ---
   function updateProgress() {
     const status = currentSubmission ? currentSubmission.status : "started";
+    const PATH_LABELS = {
+      voice_2: "Talk It Out (2 Open)",
+      mix_1_3: "Mix (1 Open + 3 MCQ)",
+      mcq_6: "Quick Check (6 MCQ)",
+      typed: "Just Write (Legacy)",
+    };
     document.getElementById("progressPath").textContent = chosenPath
-      ? chosenPath === "voice_2" ? "Talk It Out (voice)" : "Just Write (typed)"
+      ? (PATH_LABELS[chosenPath] || chosenPath)
       : "—";
     const totalQ = assignedSubset.open.length + assignedSubset.mcqs.length;
-    const answeredQ =
-      Object.keys(openResponses).length +
-      Object.keys(mcqAnswers).length;
+    const answeredOpen = (assignedSubset.open || []).filter((q) => (openResponses[q.id] || "").trim().length > 0).length;
+    const answeredMcq = (assignedSubset.mcqs || []).filter((m) => mcqAnswers[m.id] !== undefined).length;
+    const answeredQ = answeredOpen + answeredMcq;
     document.getElementById("progressQuestions").textContent =
       totalQ > 0 ? `${Math.min(answeredQ, totalQ)}/${totalQ}` : "0/0";
     document.getElementById("progressEntries").textContent = String(
@@ -212,7 +218,10 @@
     }
 
     const openBtn = document.getElementById("openReviewBtn");
-    const canSubmit = status === "completed" && chosenPath;
+    const isNewPath = chosenPath === "voice_2" || chosenPath === "mix_1_3" || chosenPath === "mcq_6";
+    const canSubmit = isNewPath
+      ? (totalQ > 0 ? answeredQ >= totalQ : true) || status === "completed"
+      : status === "completed" && !!chosenPath;
     openBtn.disabled = !canSubmit;
     const hint = document.getElementById("submitHint");
     if (hint) {
@@ -420,7 +429,19 @@
       currentAssignment = data.assignment;
       currentSubmission = data.submission || null;
       chosenPath = data.chosen_path || null;
-      assignedSubset = data.assigned_subset || { open: [], mcqs: [] };
+      if (data.assigned_questions && typeof data.assigned_questions === "object") {
+        assignedSubset = {
+          open: Array.isArray(data.assigned_questions.open) ? data.assigned_questions.open : [],
+          mcqs: Array.isArray(data.assigned_questions.mcqs) ? data.assigned_questions.mcqs : [],
+        };
+      } else if (Array.isArray(data.assigned_subset)) {
+        assignedSubset = {
+          open: data.assigned_subset.filter((q) => q && !Array.isArray(q.options)),
+          mcqs: data.assigned_subset.filter((q) => q && Array.isArray(q.options)),
+        };
+      } else {
+        assignedSubset = { open: [], mcqs: [] };
+      }
 
       // Strip any residual answer-key fields client-side (defense in depth).
       assignedSubset.mcqs = (assignedSubset.mcqs || []).map((m) => {
@@ -516,15 +537,25 @@
         id: "voice_2",
         title: "Talk It Out",
         subtitle: "2 Open-Ended",
-        desc: "Speak your response to two open-ended questions. Best for processing aloud.",
+        desc: "Speak or write 2 open-ended responses with passage quotes.",
         accent: "forest",
+        marker: "🎙",
       },
       {
-        id: "typed",
-        title: "Just Write",
-        subtitle: "Reflection Only",
-        desc: "One open-ended reflection plus multiple-choice questions. Best for careful writing.",
+        id: "mix_1_3",
+        title: "Mix",
+        subtitle: "1 Open + 3 MCQs",
+        desc: "1 open-ended response plus 3 quick text-level MCQs.",
         accent: "burgundy",
+        marker: "⚖",
+      },
+      {
+        id: "mcq_6",
+        title: "Quick Check",
+        subtitle: "6 MCQs",
+        desc: "6 simple text-level MCQs plus 1 cited quote from the text.",
+        accent: "gold",
+        marker: "⚡",
       },
     ];
 
@@ -543,7 +574,7 @@
           }
         },
       }, [
-        el("div", { class: "path-marker", text: p.id === "voice_2" ? "\u2713" : "1" }),
+        el("div", { class: "path-marker", text: p.marker }),
         el("div", { class: "path-body" }, [
           el("h3", { class: "path-title", text: p.title }),
           el("span", { class: "path-subtitle", text: p.subtitle }),
@@ -553,7 +584,7 @@
       grid.appendChild(card);
     });
 
-    note.textContent = "Voice path records spoken answers; typed path shows MCQ cards. You cannot switch after choosing.";
+    note.textContent = "All 3 paths are worth 10 pts (3 MCQs = 1 open-ended). Once chosen, your path is locked.";
     document.getElementById("stepBadge").textContent = "Step 0: Choose Path";
     document.getElementById("respondSection").classList.add("hidden");
     document.getElementById("annotationSection").classList.add("hidden");
@@ -582,7 +613,8 @@
       btnOverlay.classList.add("hidden");
       applyWorkflowVisibility();
       renderWorkspace();
-      toast(`Path locked: ${chosenPath === "voice_2" ? "Talk It Out" : "Just Write"}.`, "success");
+      const pathNames = { voice_2: "Talk It Out", mix_1_3: "Mix (1 Open + 3 MCQ)", mcq_6: "Quick Check (6 MCQ)", typed: "Just Write" };
+      toast(`Path locked: ${pathNames[chosenPath] || chosenPath}.`, "success");
       autoSave();
     } catch (err) {
       if (err.status === 409) {
@@ -599,10 +631,21 @@
 
   // --- Render workspace (questions based on chosen path) ---
   function renderWorkspace() {
-    document.getElementById("stepBadge").textContent =
-      chosenPath === "voice_2" ? "Step 1: Talk It Out — 2 Open-Ended" : "Step 1: Just Write — Reflection + MCQs";
+    const badgeNames = {
+      voice_2: "Step 1: Talk It Out — 2 Open-Ended",
+      mix_1_3: "Step 1: Mix — 1 Open + 3 MCQs",
+      mcq_6: "Step 1: Quick Check — 6 MCQs",
+      typed: "Step 1: Just Write — Reflection + MCQs",
+    };
+    document.getElementById("stepBadge").textContent = badgeNames[chosenPath] || "Step 1: Respond";
     document.getElementById("stepBadge").className =
       chosenPath === "voice_2" ? "status-badge dialogue" : "status-badge started";
+
+    // Hide legacy blocking Reading Check submit button on the 3 new paths
+    const legacyRcBtn = document.getElementById("submitReadingCheck");
+    if (legacyRcBtn) {
+      legacyRcBtn.classList.toggle("hidden", chosenPath !== "typed");
+    }
 
     // Voice dictation orb (WisprFlow style) becomes available once a path is locked.
     const voiceOrb = document.getElementById("voiceOrb");
@@ -1234,8 +1277,12 @@
       const label = entry.type === "quote" ? "Quote" : "Annotation";
       const children = [el("div", { class: "entry-type", text: label })];
       if (entry.quote) {
-        const pageBadge = entry.page ? ` <span class="page-badge">&#128214; Book p.${escapeHtml(entry.page)}</span>` : "";
-        children.push(el("div", {}, [el("strong", { text: "Quote: " }), `“${escapeHtml(entry.quote)}”${pageBadge}`]));
+        const quoteChildren = [el("strong", { text: "Quote: " }), `“${String(entry.quote)}”`];
+        if (entry.page) {
+          quoteChildren.push(" ");
+          quoteChildren.push(el("span", { class: "page-badge", text: `\u{1F4D6} Book p.${String(entry.page)}` }));
+        }
+        children.push(el("div", {}, quoteChildren));
       }
       if (entry.page && !entry.quote) {
         children.push(el("div", {}, [el("strong", { text: "Page / Line: " }), String(entry.page)]));
@@ -1368,7 +1415,13 @@
 
   document.getElementById("submitDejBtn").addEventListener("click", async () => {
     const seminarInput = document.getElementById("reviewSeminar");
+    const themesInput = document.getElementById("reviewThemes");
+    const quoteInput = document.getElementById("reviewQuote");
+    const quotePageInput = document.getElementById("reviewQuotePage");
     const seminarQuestion = seminarInput ? seminarInput.value.trim() : "";
+    const themesVal = themesInput ? themesInput.value.trim() : "";
+    const quoteVal = quoteInput ? quoteInput.value.trim() : "";
+    const quotePageVal = quotePageInput ? quotePageInput.value.trim() : "";
 
     const btn = document.getElementById("submitDejBtn");
     setButtonBusy(btn, true, "Submitting to teacher...");
@@ -1378,18 +1431,40 @@
     try {
       const formData = new FormData();
       if (seminarQuestion) formData.append("seminar_question", seminarQuestion);
+      if (themesVal) formData.append("themes", themesVal);
+      if (quoteVal) formData.append("quote", quoteVal);
+      if (quotePageVal) formData.append("page", quotePageVal);
+      if (Object.keys(openResponses).length > 0) {
+        formData.append("open_responses", JSON.stringify(openResponses));
+      }
+      const mcqList = (assignedSubset.mcqs || [])
+        .filter((m) => mcqAnswers[m.id] !== undefined)
+        .map((m) => ({ id: m.id, answer_index: mcqAnswers[m.id] }));
+      if (mcqList.length > 0) {
+        formData.append("mcq_answers", JSON.stringify(mcqList));
+      }
+
       const data = await studentFetch(
         `/api/student/submissions/${encodeURIComponent(currentSubmission.id)}/submit`,
         { method: "POST", body: formData }
       );
 
+      if (quoteVal && !savedQuotes.some((q) => q && q.quote === quoteVal)) {
+        savedQuotes.push({
+          type: "quote",
+          quote: quoteVal,
+          page: quotePageVal,
+          timestamp: Date.now(),
+        });
+      }
       currentSubmission.final_grade = data.final_grade;
       currentSubmission.status = "completed";
-      quizTaken = data.quiz_taken || false;
+      quizTaken = data.quiz_taken || (data.mcq_total != null && data.mcq_total > 0);
       quizResult = data;
 
       closeReviewModal();
       showSubmitResult(data);
+      renderJournalEntries();
       updateProgress();
       toast(`DEJ submitted! Final grade: ${data.final_grade}/10`, "success");
       autoSave();
@@ -1499,12 +1574,18 @@
     document.getElementById("resultGrade").textContent = `${data.final_grade}/10`;
     document.getElementById("resultDejScore").textContent = (data.dej_score != null ? data.dej_score : "—");
     document.getElementById("resultQuizPoints").textContent = data.quiz_points != null ? data.quiz_points : "—";
-    document.getElementById("resultPath").textContent = chosenPath === "voice_2" ? "Talk It Out" : "Just Write";
+    const pathNames = {
+      voice_2: "Talk It Out (2 Open)",
+      mix_1_3: "Mix (1 Open + 3 MCQ)",
+      mcq_6: "Quick Check (6 MCQ)",
+      typed: "Just Write (Legacy)",
+    };
+    document.getElementById("resultPath").textContent = pathNames[chosenPath] || chosenPath || "—";
     const takeQuizBtn = document.getElementById("takeQuizBtn");
     const quizInfo = document.getElementById("resultQuizInfo");
     const quizPanel = document.getElementById("quizPanel");
 
-    // Quiz: typed path only, not yet taken (DEJ must be submitted / completed).
+    // Quiz button only for legacy typed path when quiz not yet taken
     if (chosenPath === "typed" && !quizTaken) {
       takeQuizBtn.hidden = false;
       quizInfo.classList.remove("hidden");
@@ -1514,13 +1595,64 @@
       quizPanel.classList.add("hidden");
     }
 
-    document.getElementById("downloadSubmitPdfBtn").addEventListener("click", () => exportSubmitPdf(data));
-    document.getElementById("backToShelfResultBtn").addEventListener("click", () => {
-      window.location.href = "student.html";
-    });
+    // Bind via onclick so repeated opens never stack duplicate listeners
+    const dlBtn = document.getElementById("downloadSubmitPdfBtn");
+    if (dlBtn) dlBtn.onclick = () => exportSubmitPdf(data);
+    const backBtn = document.getElementById("backToShelfResultBtn");
+    if (backBtn) backBtn.onclick = () => { window.location.href = "student.html"; };
   }
 
-  // --- PDF Export (aligned 2-col DEJ + Seminar Notes) ---
+  function _drawAlignedTwoColRows(doc, rows, leftX, rightX, colW, startY) {
+    let y = startY;
+    if (rows.length === 0) {
+      doc.text("No quotes or reflections recorded yet.", leftX, y);
+      return y + 10;
+    }
+    rows.forEach((row) => {
+      const leftLines = doc.splitTextToSize(row.left || "—", colW);
+      const rightLines = doc.splitTextToSize(row.right || "—", colW);
+      const maxLines = Math.max(leftLines.length, rightLines.length);
+      const rowHeight = maxLines * 5.2 + 7;
+      if (y + rowHeight > 278) {
+        doc.addPage();
+        y = 22;
+      }
+      doc.text(leftLines, leftX, y);
+      doc.text(rightLines, rightX, y);
+      doc.setDrawColor(225, 214, 198);
+      doc.setLineWidth(0.25);
+      doc.line(leftX, y + rowHeight - 3, rightX + colW, y + rowHeight - 3);
+      y += rowHeight;
+    });
+    return y;
+  }
+
+  function _buildPairedDejRows() {
+    const rows = [];
+    const maxLen = Math.max(savedQuotes.length, savedAnnotations.length);
+    for (let i = 0; i < maxLen; i++) {
+      const q = savedQuotes[i];
+      const a = savedAnnotations[i];
+      const left = q
+        ? `"${String(q.quote || "")}"${q.page ? ` (p. ${q.page})` : ""}`
+        : (a && a.quote ? `"${String(a.quote)}"${a.page ? ` (p. ${a.page})` : ""}` : "—");
+      const right = a ? String(a.annotation || "") : "—";
+      rows.push({ left, right });
+    }
+    // Include student's own open-ended responses (never AI text)
+    Object.keys(openResponses).forEach((qid) => {
+      const txt = String(openResponses[qid] || "").trim();
+      if (!txt) return;
+      const qObj = (assignedSubset.open || []).find((x) => String(x.id) === String(qid));
+      rows.push({
+        left: qObj ? `Prompt: ${String(qObj.question || "")}` : "Student response",
+        right: txt,
+      });
+    });
+    return rows;
+  }
+
+  // --- PDF Export (true aligned 2-col DEJ + Seminar Notes, plain text — NO escapeHtml!) ---
   function exportSubmitPdf(data) {
     if (!window.jspdf || !window.jspdf.jsPDF) {
       toast("PDF library is still loading — try again in a second.", "error");
@@ -1542,76 +1674,50 @@
         (currentAssignment && currentAssignment.text_author ? ` by ${currentAssignment.text_author}` : ""),
       20, 46
     );
-    doc.text(`Path: ${chosenPath === "voice_2" ? "Talk It Out (voice_2)" : "Just Write (typed)"}`, 20, 53);
-    doc.text(`Final Grade: ${data.final_grade}/10  (DEJ: ${data.dej_score != null ? data.dej_score : "—"}/9, Quiz: ${data.quiz_points != null ? data.quiz_points : "0"}/1)`, 20, 60);
+    const pathNames = { voice_2: "Talk It Out (2 Open)", mix_1_3: "Mix (1 Open + 3 MCQ)", mcq_6: "Quick Check (6 MCQ)", typed: "Just Write" };
+    doc.text(`Path: ${pathNames[chosenPath] || chosenPath || "—"}`, 20, 53);
+    const mcqNote = data.mcq_total != null ? ` • MCQs: ${data.mcq_correct ?? 0}/${data.mcq_total}` : "";
+    doc.text(`Final Grade: ${data.final_grade}/10${mcqNote}`, 20, 60);
     if (data.elapsed_seconds != null) {
       doc.text(`Time on task: ${Math.floor(data.elapsed_seconds / 60)} min ${data.elapsed_seconds % 60} sec`, 20, 67);
     }
 
     const leftColX = 20;
     const rightColX = 110;
+    const colW = 82;
     let y = 80;
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
-    doc.text("Quotes from the Text", leftColX, y);
-    doc.text("Annotations / Analysis", rightColX, y);
-    y += 6;
+    doc.text("Passage Quotes / Prompts", leftColX, y);
+    doc.text("Your Own Words", rightColX, y);
+    y += 5;
+    doc.setDrawColor(122, 31, 50);
     doc.setLineWidth(0.5);
     doc.line(leftColX, y, rightColX - 8, y);
-    doc.line(rightColX, y, 195, y);
-    y += 10;
+    doc.line(rightColX, y, 192, y);
+    y += 9;
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
+    y = _drawAlignedTwoColRows(doc, _buildPairedDejRows(), leftColX, rightColX, colW, y);
 
-    const entries = [
-      ...savedQuotes.map((q) => Object.assign({}, q, { type: "quote" })),
-      ...savedAnnotations.map((a) => Object.assign({}, a, { type: "annotation" })),
-    ].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-
-    if (entries.length === 0) {
-      doc.text("No quotes or annotations recorded yet.", leftColX, y);
-      y += 10;
-    } else {
-      entries.forEach((entry) => {
-        const isQuote = entry.type === "quote";
-        const colX = isQuote ? leftColX : rightColX;
-        const raw = isQuote ? `"${escapeHtml(entry.quote || "")}"` : (entry.annotation || (entry.quote ? `On: "${escapeHtml(entry.quote)}"` : ""));
-        if (!raw) return;
-        const pageInfo = entry.page ? ` (Book p.${escapeHtml(entry.page)})` : "";
-        const lines = doc.splitTextToSize(raw + pageInfo, 82);
-        const needed = lines.length * 5.5 + 6;
-        if (y + needed > 280) {
-          doc.addPage();
-          y = 22;
-        }
-        doc.text(lines, colX, y);
-        y += needed;
-      });
-    }
-
-    // Seminar Notes column
-    y += 14;
-    if (y > 250) { doc.addPage(); y = 22; }
+    // Seminar Notes section
+    y += 12;
+    if (y > 248) { doc.addPage(); y = 22; }
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
-    doc.text("Seminar Notes", leftColX, y);
+    doc.text("Socratic Seminar Notes", leftColX, y);
     y += 6;
     doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
-    const seminarInput = document.getElementById("reviewSeminar");
-    const themesInput = document.getElementById("reviewThemes");
-    const seminarText = (seminarInput && seminarInput.value.trim()) || "(no seminar question recorded)";
-    const themesText = (themesInput && themesInput.value.trim()) || "(no themes recorded)";
-    doc.text(`Seminar question:`, leftColX, y);
-    y += 6;
-    const seminarLines = doc.splitTextToSize(seminarText, 170);
+    const seminarText = data.seminar_question || (document.getElementById("reviewSeminar") && document.getElementById("reviewSeminar").value.trim()) || "(none added)";
+    const themesText = data.themes || (document.getElementById("reviewThemes") && document.getElementById("reviewThemes").value.trim()) || "(none added)";
+    const seminarLines = doc.splitTextToSize(`Question to ask: ${seminarText}`, 172);
     doc.text(seminarLines, leftColX, y);
-    y += seminarLines.length * 5.5 + 8;
-    doc.text(`Themes: ${themesText}`, leftColX, y);
-    y += 8;
-    doc.text(`Responses given: ${Object.keys(openResponses).length} open-ended, ${Object.keys(mcqAnswers).length} MCQ.`, leftColX, y);
+    y += seminarLines.length * 5.2 + 6;
+    const themeLines = doc.splitTextToSize(`Themes: ${themesText}`, 172);
+    doc.text(themeLines, leftColX, y);
 
     const safeFile = sanitizeFilename((currentAssignment && currentAssignment.title) || "journal");
     doc.save(`DEJ_Submit_${sanitizeFilename(anonymousId)}_${safeFile}.pdf`);
@@ -1634,41 +1740,20 @@
     doc.text(`Assignment: ${(currentAssignment && currentAssignment.title) || "—"}`, 20, 39);
     const leftColX = 20;
     const rightColX = 110;
-    let y = 66;
+    let y = 56;
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
-    doc.text("Quotes from the Text", leftColX, y);
-    doc.text("Annotations / Analysis", rightColX, y);
-    y += 4;
+    doc.text("Passage Quotes / Prompts", leftColX, y);
+    doc.text("Your Own Words", rightColX, y);
+    y += 5;
+    doc.setDrawColor(122, 31, 50);
     doc.setLineWidth(0.5);
     doc.line(leftColX, y, rightColX - 8, y);
-    doc.line(rightColX, y, 195, y);
+    doc.line(rightColX, y, 192, y);
     y += 9;
     doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
-    const entries = [
-      ...savedQuotes.map((q) => Object.assign({}, q, { type: "quote" })),
-      ...savedAnnotations.map((a) => Object.assign({}, a, { type: "annotation" })),
-    ].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-    if (entries.length === 0) {
-      doc.text("No quotes or annotations recorded yet.", leftColX, y);
-    } else {
-      entries.forEach((entry) => {
-        const isQuote = entry.type === "quote";
-        const colX = isQuote ? leftColX : rightColX;
-        const raw = isQuote ? `"${escapeHtml(entry.quote || "")}"` : (entry.annotation || (entry.quote ? `On: "${escapeHtml(entry.quote)}"` : ""));
-        if (!raw) return;
-        const pageInfo = entry.page ? ` (${escapeHtml(entry.page)})` : "";
-        const lines = doc.splitTextToSize(raw + pageInfo, 82);
-        const needed = lines.length * 5.5 + 6;
-        if (y + needed > 280) {
-          doc.addPage();
-          y = 22;
-        }
-        doc.text(lines, colX, y);
-        y += needed;
-      });
-    }
+    _drawAlignedTwoColRows(doc, _buildPairedDejRows(), leftColX, rightColX, 82, y);
     const safeFile = sanitizeFilename((currentAssignment && currentAssignment.title) || "journal");
     doc.save(`DEJ_${sanitizeFilename(anonymousId)}_${safeFile}.pdf`);
     toast("PDF journal exported!", "success");
