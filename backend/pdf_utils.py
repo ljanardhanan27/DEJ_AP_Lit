@@ -60,6 +60,8 @@ def _extract_plain(raw_bytes: bytes, lower: str) -> Tuple[str, str]:
         text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail="Uploaded file must be valid UTF-8 text")
+    # Remove NUL bytes, then trim surrounding whitespace; an all-whitespace
+    # file counts as empty.
     text = text.replace("\x00", "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Text file is empty")
@@ -84,17 +86,23 @@ def _extract_pdf(raw_bytes: bytes) -> Tuple[str, str]:
     if getattr(reader, "is_encrypted", False):
         raise HTTPException(status_code=400, detail="Encrypted PDFs are not supported")
 
+    # 80-page cap: silently process only the first MAX_PDF_PAGES pages;
+    # remaining pages are not iterated or included in the output.
     parts = []
+    extracted_chars = 0
     for index, page in enumerate(reader.pages[:MAX_PDF_PAGES], start=1):
         try:
             page_text = page.extract_text() or ""
         except Exception:
             page_text = ""
+        extracted_chars += len(page_text)
         parts.append(f"## Page {index}\n\n{_collapse(page_text)}")
 
     result = "\n\n".join(parts)
 
-    if len(result) < MIN_PDF_CHARS:
+    # Measure the 40-char minimum over extracted page text only, excluding the
+    # "## Page N" headers, so a blank/scanned PDF cannot pass on headers alone.
+    if extracted_chars < MIN_PDF_CHARS:
         raise HTTPException(
             status_code=400, detail="PDF appears empty or scanned (no extractable text)"
         )

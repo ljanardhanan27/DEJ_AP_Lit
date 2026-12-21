@@ -20,7 +20,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from fastapi import HTTPException  # noqa: E402
-from pdf_utils import extract_text_from_upload  # noqa: E402  (ImportError before pdf_utils exists)
+from pdf_utils import MAX_PDF_RAW_BYTES, extract_text_from_upload  # noqa: E402  (ImportError before pdf_utils exists)
 
 HAS_PYPDF = bool(importlib.util.find_spec("pypdf"))
 
@@ -179,6 +179,24 @@ class TestExtractTextFromUpload(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             extract_text_from_upload("big.pdf", raw)
         self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_pdf_at_exactly_5mb_raw_passes_size_check(self):
+        # Exactly 5 MB raw must pass the size gate (only 1 byte over is rejected).
+        exactly_5mb = b"%PDF-" + b"X" * (MAX_PDF_RAW_BYTES - len(b"%PDF-"))
+        self.assertEqual(len(exactly_5mb), MAX_PDF_RAW_BYTES)
+        try:
+            extract_text_from_upload("boundary.pdf", exactly_5mb)
+        except HTTPException as exc:
+            # It may fail to parse (corrupt body) but must not be rejected as too large.
+            self.assertNotEqual(exc.detail, "PDF file too large (max 5 MB)")
+
+    def test_pdf_rejects_corrupt_with_valid_header(self):
+        # Valid %PDF- magic but corrupt body exercises PdfReader's try/except path.
+        corrupt = b"%PDF-1.4\nnot really a pdf structure at all %%EOF\n"
+        with self.assertRaises(HTTPException) as ctx:
+            extract_text_from_upload("corrupt.pdf", corrupt)
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("Could not read PDF file", ctx.exception.detail)
 
     def test_pdf_rejects_wrong_magic(self):
         with self.assertRaises(HTTPException) as ctx:
