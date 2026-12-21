@@ -141,8 +141,8 @@
               </div>
             </div>
             <div class="form-group">
-              <label for="textFile">Text File (.txt or .md, max 500 KB)</label>
-              <input type="file" id="textFile" accept=".txt,.md">
+              <label for="textFile">Text File (.pdf max 5 MB, or .txt/.md max 500 KB)</label>
+              <input type="file" id="textFile" accept=".pdf,.txt,.md">
             </div>
             <div class="form-group">
               <label for="textContent">Or Paste Passage Content</label>
@@ -197,6 +197,7 @@
               <img src="assets/motif-mirrorball.svg" alt="" width="28" height="28">
               <p><strong>Do a Call:</strong> Draft Socratic &amp; reading-check prompts from your selected passage in one click.</p>
               <button type="button" class="btn btn-secondary btn-auto" id="generateQuestionsBtn">Generate Questions</button>
+              <span id="questionBankBadge" class="question-bank-badge hidden" role="status" aria-live="polite">20 MCQs • 10 Open-Ended ready</span>
             </div>
 
             <div class="form-group">
@@ -245,6 +246,46 @@
           <div id="purgeResult" class="status hidden" role="status" aria-live="polite"></div>
         </div>
       </section>
+
+      <!-- DEJ Detail Modal (Read DEJ) -->
+      <section id="modal-dej" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dejModalTitle">
+        <div class="modal-backdrop" id="dejModalBackdrop"></div>
+        <div class="modal-panel">
+          <div class="modal-header">
+            <h2 id="dejModalTitle">DEJ Detail</h2>
+            <button type="button" class="btn btn-secondary btn-auto" id="dejModalClose">Close</button>
+          </div>
+          <div class="modal-body" id="dejModalBody">
+            <p class="small muted">Loading DEJ content...</p>
+          </div>
+          <div class="modal-footer" id="dejModalFooter"></div>
+        </div>
+      </section>
+
+      <!-- Grade Override Modal -->
+      <section id="modal-grade-override" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gradeModalTitle">
+        <div class="modal-backdrop" id="gradeModalBackdrop"></div>
+        <div class="modal-panel">
+          <div class="modal-header">
+            <h2 id="gradeModalTitle">Grade Override</h2>
+            <button type="button" class="btn btn-secondary btn-auto" id="gradeModalClose">Cancel</button>
+          </div>
+          <div class="modal-body" id="gradeModalBody">
+            <p class="small muted">Loading...</p>
+          </div>
+          <form id="gradeOverrideForm">
+            <div class="form-group" style="max-width:240px;">
+              <label for="gradeOverrideValue">New Grade (1–10)</label>
+              <input type="number" id="gradeOverrideValue" min="1" max="10" required>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-secondary btn-auto" id="gradeModalCancelBtn">Cancel</button>
+              <button type="submit" class="btn btn-danger" id="gradeOverrideSubmitBtn">Override Grade</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
     </main>
 
     <footer class="site-footer">

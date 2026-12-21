@@ -18,6 +18,7 @@
     formatDate,
     isValidFilenameExt,
     statusLabel,
+    escapeHtml,
   } = window.DEJ;
 
   const token = localStorage.getItem("token");
@@ -395,12 +396,14 @@
       return;
     }
     if (file) {
-      if (!isValidFilenameExt(file, [".txt", ".md"])) {
-        showBanner(statusEl, "Only .txt and .md text files are supported.", "error");
+      if (!isValidFilenameExt(file, [".pdf", ".txt", ".md"])) {
+        showBanner(statusEl, "Only .pdf, .txt, and .md text files are supported.", "error");
         return;
       }
-      if (file.size > 500 * 1024) {
-        showBanner(statusEl, "Text file must be 500 KB or smaller.", "error");
+      const isPdf = file.name.toLowerCase().endsWith(".pdf");
+      const maxBytes = isPdf ? 5 * 1024 * 1024 : 500 * 1024;
+      if (file.size > maxBytes) {
+        showBanner(statusEl, isPdf ? "PDF file must be 5 MB or smaller." : "Text file must be 500 KB or smaller.", "error");
         return;
       }
     }
@@ -416,7 +419,11 @@
       if (content) formData.append("content", content);
 
       const data = await apiFetch("/api/teacher/texts", { method: "POST", body: formData });
-      showBanner(statusEl, `Uploaded "${data.title}" (ID: ${data.id}).`, "success");
+      const countParts = [
+        `chars: ${data.char_count ?? 0}`,
+        data.page_count ? `pages: ${data.page_count}` : null,
+      ].filter(Boolean).join(" • ");
+      showBanner(statusEl, `Uploaded "${data.title}" (ID: ${data.id}) — ${countParts}.`, "success");
       document.getElementById("uploadTextForm").reset();
       await loadTexts();
     } catch (err) {
@@ -569,6 +576,11 @@
       });
       document.getElementById("socraticQuestions").value = JSON.stringify(data.socratic_questions || [], null, 2);
       document.getElementById("readingCheckQuestions").value = JSON.stringify(data.reading_check_questions || [], null, 2);
+      const mcqCount = Array.isArray(data.reading_check_questions) ? data.reading_check_questions.length : 0;
+      const openCount = Array.isArray(data.socratic_questions) ? data.socratic_questions.length : 0;
+      const badge = document.getElementById("questionBankBadge");
+      badge.textContent = `${mcqCount} MCQs • ${openCount} Open-Ended ready`;
+      badge.classList.remove("hidden");
       showBanner(statusEl, "Drafted Socratic & reading-check questions! Feel free to edit before saving.", "success");
     } catch (err) {
       showBanner(statusEl, err.message || "AI generation failed.", "error");
@@ -590,33 +602,74 @@
       if (list.length === 0) {
         container.appendChild(el("div", { class: "empty-state", style: "margin-bottom:12px;", text: "No submissions yet." }));
       } else {
-        list.forEach((s) => {
-          const contentNodes = [
-            el("h3", { text: s.student_anonymous_id }),
-            el("p", {}, [
-              "Status: ",
-              el("strong", { text: statusLabel(s.status) }),
-              " • AI Confidence: ",
-              el("strong", { text: s.ai_confidence_score ?? "—" }),
-              "/10 • Final Grade: ",
-              el("strong", { text: s.final_grade ?? "—" }),
-              "/10",
-            ]),
-          ];
-          if (s.dispute_message) {
-            contentNodes.push(el("p", { class: "dispute-note", text: `Dispute: ${s.dispute_message}` }));
+        const rows = list.map((s) => {
+          const flags = s.flags || {};
+          const flagEls = [];
+          if (flags.paste) flagEls.push(el("span", { class: "flag paste", title: "Long pasted text detected", text: "Paste" }));
+          if (flags.edit) flagEls.push(el("span", { class: "flag edit", title: "Multiple dialogue turns", text: "Edit" }));
+          if (flagEls.length === 0) {
+            flagEls.push(el("span", { class: "flag", text: "—" }));
           }
 
-          container.appendChild(
-            el("div", { class: "list-item" }, [
-              el("div", { class: "list-item-content" }, contentNodes),
-              el("div", { class: "list-item-meta" }, [
-                el("span", { class: `status-badge ${s.status || "started"}`, text: statusLabel(s.status) }),
-                el("span", { text: formatDate(s.created_at) }),
-              ]),
-            ])
-          );
+          const elapsed = s.elapsed_seconds ? formatElapsed(s.elapsed_seconds) : "—";
+          const mcq = s.mcq_score != null ? String(s.mcq_score) : "—";
+          const voice = s.voice_turn_count != null ? String(s.voice_turn_count) : "—";
+          const quotes = s.verified_quote_count != null ? String(s.verified_quote_count) : "—";
+          const path = s.chosen_path || "—";
+          const grade = s.final_grade != null ? String(s.final_grade) : "—";
+
+          const readDejBtn = el("button", {
+            type: "button",
+            class: "btn-small secondary",
+            text: "Read DEJ",
+            onClick: () => openDejModal(s.id),
+          });
+          const overrideBtn = el("button", {
+            type: "button",
+            class: "btn-small secondary",
+            text: "Grade Override",
+            onClick: () => openGradeOverrideModal(s.id, grade),
+          });
+          const copyBtn = el("button", {
+            type: "button",
+            class: "btn-small secondary",
+            text: "Copy Seminar Questions",
+            onClick: () => copySeminarQuestions(s.seminar_question),
+          });
+
+          return el("tr", {}, [
+            el("td", {}, [el("code", { text: path })]),
+            el("td", {}, [el("code", { text: mcq })]),
+            el("td", {}, [el("code", { text: voice })]),
+            el("td", {}, [el("code", { text: quotes })]),
+            el("td", {}, [el("code", { text: elapsed })]),
+            el("td", {}, [el("div", { class: "flags-chip" }, flagEls)]),
+            el("td", {}, [el("strong", { text: grade })]),
+            el("td", {}, [el("div", { class: "action-group" }, [readDejBtn, overrideBtn, copyBtn])]),
+          ]);
         });
+
+        const thead = el("thead", {}, [
+          el("tr", {}, [
+            el("th", { text: "Path" }),
+            el("th", { text: "MCQ" }),
+            el("th", { text: "Voice" }),
+            el("th", { text: "Quotes" }),
+            el("th", { text: "Time" }),
+            el("th", { text: "Flags" }),
+            el("th", { text: "Grade" }),
+            el("th", { text: "Actions" }),
+          ]),
+        ]);
+
+        container.appendChild(
+          el("div", { class: "table-wrap" }, [
+            el("table", { class: "submissions-table" }, [
+              thead,
+              el("tbody", {}, rows),
+            ]),
+          ])
+        );
       }
 
       container.appendChild(
@@ -631,6 +684,172 @@
     } catch (err) {
       toast(err.message || "Could not load submissions.", "error");
     }
+  }
+
+  // --- Format elapsed seconds as mm:ss ---
+  function formatElapsed(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  // --- Open DEJ detail modal ---
+  async function openDejModal(submissionId) {
+    const modal = document.getElementById("modal-dej");
+    const body = document.getElementById("dejModalBody");
+    const footer = document.getElementById("dejModalFooter");
+    const backdrop = document.getElementById("dejModalBackdrop");
+    const closeBtn = document.getElementById("dejModalClose");
+
+    body.innerHTML = "<p class=\"small muted\">Loading DEJ content...</p>";
+    footer.innerHTML = "";
+    modal.classList.remove("hidden");
+
+    const closeModal = () => {
+      modal.classList.add("hidden");
+    };
+
+    closeBtn.onclick = closeModal;
+    backdrop.onclick = closeModal;
+
+    try {
+      const data = await apiFetch(`/api/teacher/submissions/${encodeURIComponent(submissionId)}/dej`);
+
+      const quotesHtml = (Array.isArray(data.dej.quotes) ? data.dej.quotes : []).map((q, i) =>
+        el("div", { class: "quote-item" }, [
+          el("p", { class: "mono", text: `"${String(q.quote || "")}"` }),
+          el("div", { class: "quote-page", text: `Page ${q.page ?? "—"} • Quote ${i + 1}` }),
+        ])
+      );
+
+      const annotationsHtml = (Array.isArray(data.dej.annotations) ? data.dej.annotations : []).map((a) =>
+        el("p", { class: "mono", text: String(a.annotation || "") })
+      );
+
+      const dialogueHtml = (Array.isArray(data.dej.dialogue_turns) ? data.dej.dialogue_turns : []).map((t) =>
+        el("p", {}, [
+          el("strong", { text: String(t.speaker || "student") + ": " }),
+          String(t.response || ""),
+        ])
+      );
+
+      const readingCheckHtml = (Array.isArray(data.dej.reading_check_answers) ? data.dej.reading_check_answers : []).map((a) =>
+        el("p", { class: "mono", text: String(a) })
+      );
+
+      const breakdown = data.breakdown || {};
+      const quiz = data.quiz || null;
+
+      body.innerHTML = "";
+      body.appendChild(el("div", { class: "dej-detail" }, [
+        el("h3", { text: `Student: ${data.student_anonymous_id || "—"}` }),
+        el("div", { class: "chips" }, [
+          el("span", { class: "chip", text: `DEJ Score: ${breakdown.dej_score ?? 0}/9` }),
+          el("span", { class: "chip", text: `MCQ: ${data.mcq_score ?? "—"}` }),
+          el("span", { class: "chip", text: `Path: ${data.chosen_path || "—"}` }),
+          el("span", { class: "chip", text: `Voice Turns: ${data.voice_turn_count ?? "—"}` }),
+          el("span", { class: "chip", text: `Verified Quotes: ${data.verified_quote_count ?? "—"}` }),
+          el("span", { class: "chip", text: `Time: ${formatElapsed(data.elapsed_seconds)}` }),
+        ]),
+        el("h3", { text: "Quotes" }),
+        ...quotesHtml,
+        el("h3", { text: "Annotations" }),
+        ...annotationsHtml,
+        el("h3", { text: "Dialogue Turns" }),
+        ...dialogueHtml,
+        el("h3", { text: "Reading Check Answers" }),
+        ...readingCheckHtml,
+        quiz ? el("div", {}, [
+          el("h3", { text: "Quiz" }),
+          el("p", { class: "mono", text: `Points awarded: ${quiz.points_awarded ?? "—"}` }),
+        ]) : null,
+      ]));
+
+      footer.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-secondary btn-auto",
+        text: "Close",
+        onClick: closeModal,
+      }));
+    } catch (err) {
+      body.innerHTML = `<p class="status error">${escapeHtml(err.message || "Failed to load DEJ detail.")}</p>`;
+      footer.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-secondary btn-auto",
+        text: "Close",
+        onClick: closeModal,
+      }));
+    }
+  }
+
+  // --- Open Grade Override modal ---
+  async function openGradeOverrideModal(submissionId, currentGrade) {
+    const modal = document.getElementById("modal-grade-override");
+    const body = document.getElementById("gradeModalBody");
+    const backdrop = document.getElementById("gradeModalBackdrop");
+    const closeBtn = document.getElementById("gradeModalClose");
+    const cancelBtn = document.getElementById("gradeModalCancelBtn");
+    const form = document.getElementById("gradeOverrideForm");
+    const input = document.getElementById("gradeOverrideValue");
+    const submitBtn = document.getElementById("gradeOverrideSubmitBtn");
+
+    input.value = currentGrade === "—" ? "" : currentGrade;
+    body.innerHTML = `<p class="small muted">Override the final grade for submission <strong>${escapeHtml(String(submissionId))}</strong>.</p>`;
+    modal.classList.remove("hidden");
+
+    const closeModal = () => {
+      modal.classList.add("hidden");
+      form.removeEventListener("submit", handleSubmit);
+    };
+
+    const handleSubmit = async (e) => {
+      e.preventDefault();
+      const gradeVal = input.value.trim();
+      if (!gradeVal) {
+        toast("Please enter a grade.", "error");
+        return;
+      }
+      const gradeInt = parseInt(gradeVal, 10);
+      if (isNaN(gradeInt) || gradeInt < 1 || gradeInt > 10) {
+        toast("Grade must be an integer between 1 and 10.", "error");
+        return;
+      }
+      setButtonBusy(submitBtn, true, "Overriding...");
+      try {
+        const formData = new FormData();
+        formData.append("grade", String(gradeInt));
+        await apiFetch(`/api/teacher/submissions/${encodeURIComponent(submissionId)}/grade`, {
+          method: "POST",
+          body: formData,
+        });
+        toast("Grade overridden.", "success");
+        closeModal();
+      } catch (err) {
+        toast(err.message || "Grade override failed.", "error");
+      } finally {
+        setButtonBusy(submitBtn, false);
+      }
+    };
+
+    closeBtn.onclick = closeModal;
+    backdrop.onclick = closeModal;
+    cancelBtn.onclick = closeModal;
+    form.removeEventListener("submit", handleSubmit);
+    form.addEventListener("submit", handleSubmit);
+  }
+
+  // --- Copy Seminar Questions ---
+  function copySeminarQuestions(text) {
+    if (!text || !String(text).trim()) {
+      toast("No seminar question available for this submission.", "info");
+      return;
+    }
+    navigator.clipboard.writeText(String(text)).then(() => {
+      toast("Seminar question copied.", "success");
+    }).catch(() => {
+      toast("Seminar question: " + String(text), "info");
+    });
   }
 
   // --- Export CSV ---
