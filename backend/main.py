@@ -29,7 +29,7 @@ from ai_providers import (
     verify_quote_in_passage,
     check_substantive_response,
 )
-from pdf_utils import extract_text_from_upload
+from pdf_utils import extract_text_from_upload, MAX_PDF_RAW_BYTES
 from auth import (
     create_access_token,
     create_student_token,
@@ -970,17 +970,18 @@ def upload_text(
     page_count: Optional[int] = None
     if file is not None:
         filename = (file.filename or "").strip()
-        raw_bytes = file.file.read(MAX_TEXT_BYTES + 1)
+        _, ext = os.path.splitext(filename.lower())
+        max_raw = MAX_PDF_RAW_BYTES if ext == ".pdf" else MAX_TEXT_BYTES
+        raw_bytes = file.file.read(max_raw + 1)
         if raw_bytes:
             has_file_data = True
-            _, ext = os.path.splitext(filename.lower())
             if ext and ext not in ALLOWED_TEXT_EXTENSIONS:
                 raise HTTPException(
                     status_code=400,
                     detail="Only .txt, .md, .text, .csv, .html, and .pdf files are supported",
                 )
-            if len(raw_bytes) > MAX_TEXT_BYTES:
-                raise HTTPException(status_code=400, detail="Text file too large (max 500 KB)")
+            if len(raw_bytes) > max_raw:
+                raise HTTPException(status_code=400, detail=f"{'PDF' if ext == '.pdf' else 'Text'} file too large (max {max_raw // 1024} {'MB' if max_raw > MAX_TEXT_BYTES else 'KB'})")
             try:
                 if ext == ".pdf":
                     text_content, source_format = extract_text_from_upload(filename, raw_bytes)

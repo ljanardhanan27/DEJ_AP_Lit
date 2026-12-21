@@ -735,7 +735,7 @@
       );
 
       const readingCheckHtml = (Array.isArray(data.dej.reading_check_answers) ? data.dej.reading_check_answers : []).map((a) =>
-        el("p", { class: "mono", text: String(a) })
+        el("p", { class: "mono", text: `Q: ${String(a.question || "")} — A: ${String(a.answer || "")}` })
       );
 
       const breakdown = data.breakdown || {};
