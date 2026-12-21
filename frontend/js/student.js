@@ -390,7 +390,7 @@
     if (!bar || !status) return;
     const inText = currentTextContent && currentTextContent.includes(phrase);
     bar.classList.remove("hidden");
-    status.textContent = inText ? "&#10003; In text" : "Not in text";
+    status.textContent = inText ? "✓ In text" : "Not in text";
     status.className = `cite-badge ${inText ? "" : "cite-notintext"}`;
   }
 
@@ -1210,7 +1210,7 @@
     selectedQuotePage = e.target.value.trim();
     const badge = document.getElementById("citeStatus");
     if (selectedQuotePage && badge) {
-      badge.innerHTML = `📖 Book p.${escapeHtml(selectedQuotePage)}`;
+      badge.textContent = "📖 Book p. " + selectedQuotePage;
     }
     autoSave();
   });
@@ -1422,7 +1422,7 @@
 
     mcqs.forEach((mcq) => {
       const answered = mcqAnswers[mcq.id] !== undefined;
-      const card = el("article", { class: "question-card mcq-card quiz-card-item" }, [
+      const card = el("article", { class: "question-card mcq-card quiz-card-item", dataset: { mcqId: mcq.id } }, [
         el("h4", { class: "question-text", text: mcq.question }),
         el("div", { class: "mcq-options" }, [
           ...mcq.options.map((opt, oi) => el("button", {
