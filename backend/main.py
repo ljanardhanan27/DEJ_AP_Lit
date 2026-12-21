@@ -981,7 +981,13 @@ def upload_text(
                     detail="Only .txt, .md, .text, .csv, .html, and .pdf files are supported",
                 )
             if len(raw_bytes) > max_raw:
-                raise HTTPException(status_code=400, detail=f"{'PDF' if ext == '.pdf' else 'Text'} file too large (max {max_raw // 1024} {'MB' if max_raw > MAX_TEXT_BYTES else 'KB'})")
+                if max_raw > MAX_TEXT_BYTES:
+                    size = max_raw // (1024 * 1024)
+                    unit = "MB"
+                else:
+                    size = max_raw // 1024
+                    unit = "KB"
+                raise HTTPException(status_code=400, detail=f"{'PDF' if ext == '.pdf' else 'Text'} file too large (max {size} {unit})")
             try:
                 if ext == ".pdf":
                     text_content, source_format = extract_text_from_upload(filename, raw_bytes)
