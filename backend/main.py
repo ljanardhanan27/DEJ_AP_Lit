@@ -1196,9 +1196,9 @@ def get_submissions(assignment_id: int, db: Session = Depends(get_db), teacher: 
         quiz_info = voice_ann.get("quiz")
         mcq_score = int(quiz_info.get("points_awarded", 0)) if isinstance(quiz_info, dict) else 0
         submitted_info = voice_ann.get("submitted")
-        now = datetime.now(timezone.utc)
-        finished_at = _aware_utc(s.completed_at or s.created_at)
-        elapsed_seconds = int((now - finished_at).total_seconds()) if finished_at else 0
+        started_at = _aware_utc(s.created_at)
+        finished_at = _aware_utc(s.completed_at)
+        elapsed_seconds = int((finished_at - started_at).total_seconds()) if (started_at and finished_at) else 0
         result.append({
             "id": s.id,
             "student_anonymous_id": student.anonymous_id if student else "",
@@ -1249,9 +1249,9 @@ def export_csv(assignment_id: int, db: Session = Depends(get_db), teacher: Teach
         flags = _compute_flags(s)
         quiz_info = voice_ann.get("quiz")
         mcq_score = int(quiz_info.get("points_awarded", 0)) if isinstance(quiz_info, dict) else 0
-        now = datetime.now(timezone.utc)
-        finished_at = _aware_utc(s.completed_at or s.created_at)
-        elapsed_seconds = int((now - finished_at).total_seconds()) if finished_at else 0
+        started_at = _aware_utc(s.created_at)
+        finished_at = _aware_utc(s.completed_at)
+        elapsed_seconds = int((finished_at - started_at).total_seconds()) if (started_at and finished_at) else 0
         writer.writerow([
             _csv_safe(student.anonymous_id if student else ""),
             _csv_safe(s.status),
@@ -1308,9 +1308,9 @@ def get_submission_dej(
     student = db.query(Student).filter(Student.id == submission.student_id).first()
     quiz_info = voice_ann.get("quiz")
     submitted_info = voice_ann.get("submitted")
-    now = datetime.now(timezone.utc)
-    finished_at = _aware_utc(submission.completed_at or submission.created_at)
-    elapsed_seconds = int((now - finished_at).total_seconds()) if finished_at else 0
+    started_at = _aware_utc(submission.created_at)
+    finished_at = _aware_utc(submission.completed_at)
+    elapsed_seconds = int((finished_at - started_at).total_seconds()) if (started_at and finished_at) else 0
 
     return {
         "id": submission.id,
@@ -2274,6 +2274,21 @@ def submit_submission(
     if not chosen_path:
         raise HTTPException(status_code=400, detail="Choose a path before submitting")
 
+    # FIX #2: once locked, re-submit returns the stored grade without recomputing,
+    # preserving the teacher's grade_override / final_grade.
+    submitted_info = voice_ann.get("submitted")
+    if isinstance(submitted_info, dict):
+        return {
+            "status": "completed",
+            "final_grade": submission.final_grade,
+            "dej_score": int(submitted_info.get("dej_score", 0)),
+            "quiz_points": int(submitted_info.get("quiz_points", 0)),
+            "elapsed_seconds": int(submitted_info.get("elapsed_seconds", 0)),
+            "flags": submitted_info.get("flags", {}),
+            "breakdown": {},
+            "chosen_path": chosen_path,
+        }
+
     # Passage text for quote verification (substring check).
     text_obj = db.query(ReadingText).filter(ReadingText.id == assignment.text_id).first()
     passage_text = text_obj.get_content() if text_obj else ""
@@ -2289,12 +2304,17 @@ def submit_submission(
 
     now = datetime.now(timezone.utc)
     started_at = _aware_utc(submission.created_at)
-    elapsed_seconds = int((now - started_at).total_seconds()) if started_at else 0
+    if not submission.completed_at:
+        submission.completed_at = now
+    finished_at = _aware_utc(submission.completed_at)
+    elapsed_seconds = int((finished_at - started_at).total_seconds()) if (started_at and finished_at) else 0
 
     # Idempotent: store the locked submit result; re-submit returns the same grade.
     voice_ann["submitted"] = {
         "at": int(now.timestamp() * 1000),
         "grade": total,
+        "dej_score": dej_score,
+        "quiz_points": quiz_points,
         "elapsed_seconds": elapsed_seconds,
         "flags": flags,
     }
@@ -2302,8 +2322,6 @@ def submit_submission(
         voice_ann["seminar_question"] = CONTROL_CHARS_RE.sub("", str(seminar_question)).strip()[:1000]
     submission.voice_annotations = encrypt_value(json.dumps(voice_ann))
     submission.final_grade = total
-    if not submission.completed_at:
-        submission.completed_at = now
     db.commit()
 
     return {

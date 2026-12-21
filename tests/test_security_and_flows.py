@@ -12,7 +12,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1332,6 +1332,98 @@ class TestSecurityAndFlows(unittest.TestCase):
         self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_a_h)
         r = self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_b_h)
         self.assertEqual(r.status_code, 404, r.text)
+
+    # ---------- Task 5 FIX #1: elapsed_seconds is work duration ----------
+    def test_teacher_elapsed_seconds_is_work_duration(self):
+        """elapsed_seconds must equal completed_at - created_at (work duration),
+        not now - completed_at (which is ~0 right after submit and grows on every request)."""
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=stu_h).json()["id"]
+
+        # Pin deterministic timestamps: 3000 seconds of work between start and completion.
+        base = datetime.now(timezone.utc).replace(microsecond=0)
+        started = base - timedelta(seconds=3000)
+        finished = base
+        db = database.SessionLocal()
+        try:
+            sub = db.query(models.Submission).filter(models.Submission.id == sub_id).first()
+            self.assertIsNotNone(sub, "submission should exist")
+            sub.created_at = started
+            sub.completed_at = finished
+            sub.status = "completed"
+            db.commit()
+        finally:
+            db.close()
+
+        expected = int((finished - started).total_seconds())
+
+        # get_submissions
+        subs = self.client.get(f"/api/teacher/assignments/{assign['id']}/submissions", headers=t_h).json()
+        self.assertEqual(len(subs), 1)
+        self.assertEqual(subs[0]["elapsed_seconds"], expected)
+
+        # export-csv
+        exp = self.client.get(f"/api/teacher/assignments/{assign['id']}/export-csv", headers=t_h)
+        self.assertEqual(exp.status_code, 200, exp.text)
+        rows = list(csv.reader(io.StringIO(exp.json()["csv"])))
+        self.assertEqual(len(rows), 2)  # header + 1 student
+        elapsed_col = rows[0].index("Elapsed Seconds")
+        self.assertEqual(int(rows[1][elapsed_col]), expected)
+
+        # get_submission_dej
+        r = self.client.get(f"/api/teacher/submissions/{sub_id}/dej", headers=t_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["elapsed_seconds"], expected)
+
+    # ---------- Task 5 FIX #2: re-submit preserves teacher grade override ----------
+    def test_student_resubmit_preserves_teacher_grade_override(self):
+        """After a teacher overrides the grade, a student re-submit must return the
+        stored locked grade (preserving grade_override), not recompute dej_score + quiz_points."""
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self._complete_dej_flow(stu_h, assign["id"])
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self._add_verified_dej(sub_id, stu_h)
+        correct = self._quiz_correct_answers(sub_id)
+        answers = [{"id": qid, "answer_index": idx} for qid, idx in correct.items()]
+        self.client.post(f"/api/student/submissions/{sub_id}/quiz", data={"answers": json.dumps(answers)}, headers=stu_h)
+        r = self.client.post(
+            f"/api/student/submissions/{sub_id}/submit",
+            data={"seminar_question": "Victor's isolation."},
+            headers=stu_h,
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["final_grade"], 10)  # DEJ 9 + quiz 1
+
+        # Teacher overrides to 4 and records grade_override in voice_annotations.
+        r = self.client.post(f"/api/teacher/submissions/{sub_id}/grade", data={"grade": "4"}, headers=t_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["final_grade"], 4)
+        db = database.SessionLocal()
+        try:
+            sub = db.query(models.Submission).filter(models.Submission.id == sub_id).first()
+            va = json.loads(encryption.decrypt_value(sub.voice_annotations))
+            self.assertEqual(va["grade_override"]["grade"], 4)
+            self.assertEqual(sub.final_grade, 4)
+        finally:
+            db.close()
+
+        # Student re-submits: must return the locked 4, not recompute to 10.
+        r2 = self.client.post(f"/api/student/submissions/{sub_id}/submit", headers=stu_h)
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertEqual(r2.json()["final_grade"], 4)  # preserved override, not recomputed 10
+
+        # final_grade still 4 in DB and grade_override intact.
+        db = database.SessionLocal()
+        try:
+            sub = db.query(models.Submission).filter(models.Submission.id == sub_id).first()
+            self.assertEqual(sub.final_grade, 4)
+            va = json.loads(encryption.decrypt_value(sub.voice_annotations))
+            self.assertEqual(va["grade_override"]["grade"], 4)
+            self.assertIsNotNone(va.get("submitted"))
+        finally:
+            db.close()
 
     # ---------- dispute max 1 open ----------
     def test_dispute_max_one_open_409_on_second(self):
