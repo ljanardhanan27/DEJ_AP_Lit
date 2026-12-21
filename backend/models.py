@@ -60,6 +60,10 @@ class ReadingText(Base):
     teacher = relationship("Teacher", back_populates="texts")
     assignments = relationship("Assignment", back_populates="text_obj")
 
+    # Cached question bank generated for this text (20 MCQ + 10 open).
+    reading_check_questions = Column(Text, nullable=True)  # JSON string of MCQ bank
+    socratic_questions = Column(Text, nullable=True)  # JSON string of open questions
+
     def get_content(self) -> str:
         """Return decrypted content if encrypted, otherwise plain content."""
         if self.encrypted_content:

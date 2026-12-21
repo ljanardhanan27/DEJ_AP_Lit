@@ -87,6 +87,52 @@ def _login(client, username, password):
     return r.json()
 
 
+def _build_pdf(texts):
+    """Build a minimal valid multi-page PDF with extractable text on each page.
+
+    Hand-crafted PDF (no reportlab dependency). Returns raw PDF bytes.
+    """
+    import io
+
+    num_pages = len(texts)
+    objs = {}
+    objs[1] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    kids = " ".join(f"{3 + i} 0 R" for i in range(num_pages))
+    objs[2] = ("<< /Type /Pages /Kids [" + kids + "] /Count %d >>" % num_pages).encode()
+    next_id = 3
+    page_ids = list(range(next_id, next_id + num_pages))
+    next_id += num_pages
+    content_ids = list(range(next_id, next_id + num_pages))
+    next_id += num_pages
+    font_id = next_id
+    for i, pid in enumerate(page_ids):
+        objs[pid] = (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R "
+            "/Resources << /Font << /F1 %d 0 R >> >> >>"
+            % (content_ids[i], font_id)
+        ).encode()
+    for i, cid in enumerate(content_ids):
+        content = b"BT /F1 12 Tf 72 720 Td (" + texts[i].encode("latin-1", errors="replace") + b") Tj ET\n"
+        objs[cid] = b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream"
+    objs[font_id] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    out = io.BytesIO()
+    out.write(b"%PDF-1.4\n")
+    offsets = {}
+    for oid in sorted(objs.keys()):
+        offsets[oid] = out.tell()
+        out.write(b"%d 0 obj\n" % oid)
+        out.write(objs[oid])
+        out.write(b"\nendobj\n")
+    xref_offset = out.tell()
+    out.write(b"xref\n0 %d\n" % (len(objs) + 1))
+    out.write(b"0000000000 65535 f \n")
+    for oid in sorted(objs.keys()):
+        out.write(b"%010d 00000 n \n" % offsets[oid])
+    out.write(b"trailer\n<< /Size %d /Root 1 0 R >>\n" % (len(objs) + 1))
+    out.write(b"startxref\n%d\n%%%%EOF\n" % xref_offset)
+    return out.getvalue()
+
+
 class TestSecurityAndFlows(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -826,6 +872,271 @@ class TestSecurityAndFlows(unittest.TestCase):
         self.assertEqual(self.client.get("/api/teacher/assignments", headers=t_h).json(), [])
         self.assertEqual(self.client.get("/api/admin/submissions", headers=admin_h).json(), [])
         self.assertEqual(self.client.get("/api/admin/disputes", headers=admin_h).json(), [])
+
+    # ---------- 8. Task 4: text upload, question bank, assignments, choose-path, quiz ----------
+    def test_teacher_upload_text_pdf_returns_format_char_count_page_count(self):
+        _, t_h = self._register_and_login_teacher("pdf_teacher")
+        pdf_bytes = _build_pdf(["It was on a dreary night of November that I beheld the accomplishment of my toils."])
+        r = self.client.post(
+            "/api/teacher/texts",
+            data={"title": "Frankenstein", "author": "Mary Shelley"},
+            files={"file": ("frankenstein.pdf", pdf_bytes, "application/pdf")},
+            headers=t_h,
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["title"], "Frankenstein")
+        self.assertEqual(data["author"], "Mary Shelley")
+        self.assertEqual(data["format"], "pdf")
+        self.assertIsInstance(data["char_count"], int)
+        self.assertGreater(data["char_count"], 0)
+        self.assertEqual(data["page_count"], 1)
+        self.assertIn("id", data)
+
+    def test_teacher_upload_text_pdf_multi_page_count(self):
+        _, t_h = self._register_and_login_teacher("pdf_teacher_multi")
+        pdf_bytes = _build_pdf(["Page one content here about November.", "Page two continues the story."])
+        r = self.client.post(
+            "/api/teacher/texts",
+            data={"title": "Multi Page"},
+            files={"file": ("multi.pdf", pdf_bytes, "application/pdf")},
+            headers=t_h,
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["format"], "pdf")
+        self.assertEqual(data["page_count"], 2)
+        self.assertGreater(data["char_count"], 0)
+
+    def test_teacher_upload_text_pdf_rejects_not_a_pdf(self):
+        _, t_h = self._register_and_login_teacher("pdf_teacher_fake")
+        r = self.client.post(
+            "/api/teacher/texts",
+            data={"title": "Fake PDF"},
+            files={"file": ("fake.pdf", b"not-a-pdf-file", "application/pdf")},
+            headers=t_h,
+        )
+        self.assertEqual(r.status_code, 400, r.text)
+
+    def test_generate_questions_stores_bank_20_mcq_10_open_idempotent(self):
+        t_h, cls, txt, assign = self._seed_teacher_class_text_assignment()
+        r1 = self.client.post(f"/api/teacher/texts/{txt['id']}/generate-questions", headers=t_h)
+        self.assertEqual(r1.status_code, 200, r1.text)
+        bank1 = r1.json()
+        self.assertEqual(len(bank1["reading_check_questions"]), 20)
+        self.assertEqual(len(bank1["socratic_questions"]), 10)
+        for mcq in bank1["reading_check_questions"]:
+            self.assertEqual(len(mcq["options"]), 4)
+            self.assertIn(mcq["correct_index"], (0, 1, 2, 3))
+            self.assertIn("feedback", mcq)
+        # Idempotent: second call returns the same stored bank (no regeneration).
+        r2 = self.client.post(f"/api/teacher/texts/{txt['id']}/generate-questions", headers=t_h)
+        self.assertEqual(r2.status_code, 200, r2.text)
+        bank2 = r2.json()
+        self.assertEqual(bank2["source"], "stored")
+        self.assertEqual(bank2["reading_check_questions"], bank1["reading_check_questions"])
+        self.assertEqual(bank2["socratic_questions"], bank1["socratic_questions"])
+        # Persisted on the text record.
+        db = database.SessionLocal()
+        try:
+            text_obj = db.query(models.ReadingText).filter(models.ReadingText.id == txt["id"]).first()
+            self.assertIsNotNone(text_obj.reading_check_questions)
+            self.assertIsNotNone(text_obj.socratic_questions)
+            self.assertEqual(len(json.loads(text_obj.reading_check_questions)), 20)
+            self.assertEqual(len(json.loads(text_obj.socratic_questions)), 10)
+        finally:
+            db.close()
+
+    def test_generate_questions_teacher_idor(self):
+        t_a_h, cls_a, txt_a, _ = self._seed_teacher_class_text_assignment("teacher_gen_a", "unit-gen-a")
+        t_b_h, cls_b, txt_b, _ = self._seed_teacher_class_text_assignment("teacher_gen_b", "unit-gen-b")
+        self.assertEqual(self.client.post(f"/api/teacher/texts/{txt_a['id']}/generate-questions", headers=t_b_h).status_code, 404)
+        self.assertEqual(self.client.post(f"/api/teacher/texts/{txt_b['id']}/generate-questions", headers=t_a_h).status_code, 404)
+
+    def test_teacher_create_assignment_accepts_mcq_and_legacy_schemas(self):
+        t_h, cls, txt, _ = self._seed_teacher_class_text_assignment()
+        mcq_payload = json.dumps([{"id": 1, "question": "What month is it?", "options": ["November", "December", "January", "October"], "correct_index": 0, "feedback": "The passage says November."}])
+        open_payload = json.dumps([{"id": 1, "question": "What stands out?"}])
+        r = self.client.post(
+            "/api/teacher/assignments",
+            data={"title": "MCQ Assignment", "text_id": txt["id"], "class_id": cls["id"], "reading_check_questions": mcq_payload, "socratic_questions": open_payload},
+            headers=t_h,
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        # Legacy format still accepted.
+        r2 = self.client.post(
+            "/api/teacher/assignments",
+            data={"title": "Legacy Assignment", "text_id": txt["id"], "class_id": cls["id"], "reading_check_questions": json.dumps([{"id": 1, "question": "Legacy Q?"}]), "socratic_questions": "[]"},
+            headers=t_h,
+        )
+        self.assertEqual(r2.status_code, 200, r2.text)
+        # MCQ with only 3 options rejected.
+        r3 = self.client.post(
+            "/api/teacher/assignments",
+            data={"title": "Bad MCQ", "text_id": txt["id"], "class_id": cls["id"], "reading_check_questions": json.dumps([{"id": 1, "question": "Q?", "options": ["a", "b", "c"], "correct_index": 0, "feedback": "fb"}]), "socratic_questions": "[]"},
+            headers=t_h,
+        )
+        self.assertEqual(r3.status_code, 400, r3.text)
+
+    def _seed_assignment_with_bank(self, username="teacher_bank"):
+        t_h, cls, txt, _ = self._seed_teacher_class_text_assignment(username)
+        g = self.client.post(f"/api/teacher/texts/{txt['id']}/generate-questions", headers=t_h).json()
+        self.assertEqual(len(g["reading_check_questions"]), 20)
+        self.assertEqual(len(g["socratic_questions"]), 10)
+        assign = self.client.post(
+            "/api/teacher/assignments",
+            data={"title": "Quiz Assignment", "text_id": txt["id"], "class_id": cls["id"], "reading_check_questions": json.dumps(g["reading_check_questions"]), "socratic_questions": json.dumps(g["socratic_questions"])},
+            headers=t_h,
+        ).json()
+        return t_h, cls, txt, assign
+
+    def test_student_get_assignment_strips_correct_index_and_returns_paths(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        r = self.client.get(f"/api/student/assignments/{assign['id']}", headers=stu_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["available_paths"], ["voice_2", "typed"])
+        self.assertIsNone(data["chosen_path"])
+        self.assertEqual(data["assigned_subset"], [])
+        for mcq in data["assignment"]["reading_check_questions"]:
+            if "options" in mcq:
+                self.assertNotIn("correct_index", mcq, "correct_index must not leak to student")
+        # Cross-class student cannot view the assignment.
+        _, cls_b, _, _ = self._seed_teacher_class_text_assignment("teacher_z", "unit-z")
+        stu_b, stu_b_h = self._join_student(cls_b["class_code"])
+        self.assertEqual(self.client.get(f"/api/student/assignments/{assign['id']}", headers=stu_b_h).status_code, 403)
+
+    def test_student_choose_path_voice_2(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=stu_h).json()["id"]
+        r = self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "voice_2"}, headers=stu_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["chosen_path"], "voice_2")
+        self.assertEqual(len(data["questions"]["open"]), 2)
+        self.assertEqual(len(data["questions"]["mcqs"]), 0)
+        for q in data["questions"]["open"] + data["questions"]["mcqs"]:
+            self.assertNotIn("correct_index", q)
+            self.assertNotIn("correct_display_index", q)
+        # Re-roll / switch locked once -> 409.
+        r2 = self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self.assertEqual(r2.status_code, 409, r2.text)
+        # correct_display_index recorded server-side in encrypted voice_annotations.
+        db = database.SessionLocal()
+        try:
+            sub = db.query(models.Submission).filter(models.Submission.id == sub_id).first()
+            va = json.loads(encryption.decrypt_value(sub.voice_annotations))
+            self.assertEqual(va["chosen_path"], "voice_2")
+            self.assertIsInstance(va.get("subset"), dict)
+        finally:
+            db.close()
+
+    def test_student_choose_path_typed_subset(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=stu_h).json()["id"]
+        r = self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["chosen_path"], "typed")
+        self.assertEqual(len(data["questions"]["open"]), 1)
+        self.assertEqual(len(data["questions"]["mcqs"]), 3)
+        for mcq in data["questions"]["mcqs"]:
+            self.assertNotIn("correct_index", mcq)
+            self.assertEqual(len(mcq["options"]), 4)
+        # Invalid path rejected.
+        r_bad = self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "voice_1"}, headers=stu_h)
+        self.assertEqual(r_bad.status_code, 400, r_bad.text)
+
+    def test_quiz_requires_dej_submitted(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+        sub_id = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=stu_h).json()["id"]
+        self.client.post(f"/api/student/submissions/{sub_id}/choose-path", data={"path": "typed"}, headers=stu_h)
+        # Quiz before DEJ (dialogue) submitted -> 400/409.
+        r = self.client.post(f"/api/student/submissions/{sub_id}/quiz", data={"answers": json.dumps([])}, headers=stu_h)
+        self.assertIn(r.status_code, (400, 409), r.text)
+
+    def test_quiz_grades_mcq_pass_fail_max_one_point(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+
+        def _complete_dej(student_h):
+            sub_id = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=student_h).json()["id"]
+            self.client.post(f"/api/student/submissions/{sub_id}/reading-check", data={"answers": json.dumps([{"question": "Q", "answer": "A"}])}, headers=student_h)
+            for i in range(4):
+                self.client.post(f"/api/student/submissions/{sub_id}/dialogue", data={"turn": json.dumps({"response": "Insight %d about the text." % i})}, headers=student_h)
+            return sub_id
+
+        def _correct_answers(sub_id):
+            db = database.SessionLocal()
+            try:
+                sub = db.query(models.Submission).filter(models.Submission.id == sub_id).first()
+                va = json.loads(encryption.decrypt_value(sub.voice_annotations))
+                return {m["id"]: m["correct_display_index"] for m in va["subset"]["mcqs"]}
+            finally:
+                db.close()
+
+        # Student A: all correct -> pass, +1 pt (7 -> 8).
+        stu_a, stu_a_h = self._join_student(cls["class_code"])
+        sub_a = _complete_dej(stu_a_h)
+        self.client.post(f"/api/student/submissions/{sub_a}/choose-path", data={"path": "typed"}, headers=stu_a_h)
+        correct = _correct_answers(sub_a)
+        answers_a = [{"id": qid, "answer_index": idx} for qid, idx in correct.items()]
+        r_a = self.client.post(f"/api/student/submissions/{sub_a}/quiz", data={"answers": json.dumps(answers_a)}, headers=stu_a_h)
+        self.assertEqual(r_a.status_code, 200, r_a.text)
+        result_a = r_a.json()
+        self.assertTrue(result_a["passed"])
+        self.assertEqual(result_a["points_awarded"], 1)
+        self.assertEqual(result_a["final_grade"], 8)
+        self.assertNotIn("correct_index", result_a)
+        self.assertNotIn("correct_display_index", result_a)
+        self.assertNotIn("feedback", result_a)
+
+        # Student B: all wrong -> fail, 0 pts, grade unchanged (7).
+        stu_b, stu_b_h = self._join_student(cls["class_code"])
+        sub_b = _complete_dej(stu_b_h)
+        self.client.post(f"/api/student/submissions/{sub_b}/choose-path", data={"path": "typed"}, headers=stu_b_h)
+        correct_b = _correct_answers(sub_b)
+        answers_b = [{"id": qid, "answer_index": (idx + 1) % 4} for qid, idx in correct_b.items()]
+        r_b = self.client.post(f"/api/student/submissions/{sub_b}/quiz", data={"answers": json.dumps(answers_b)}, headers=stu_b_h)
+        self.assertEqual(r_b.status_code, 200, r_b.text)
+        result_b = r_b.json()
+        self.assertFalse(result_b["passed"])
+        self.assertEqual(result_b["points_awarded"], 0)
+        self.assertEqual(result_b["final_grade"], 7)
+
+        # Quiz idempotent: retaking does not change the grade.
+        r_a2 = self.client.post(f"/api/student/submissions/{sub_a}/quiz", data={"answers": json.dumps(answers_a)}, headers=stu_a_h)
+        self.assertEqual(r_a2.json()["final_grade"], 8)
+
+    def test_quiz_requires_path_chosen(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu, stu_h = self._join_student(cls["class_code"])
+
+        def _complete_dej(student_h):
+            sub_id = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=student_h).json()["id"]
+            self.client.post(f"/api/student/submissions/{sub_id}/reading-check", data={"answers": json.dumps([{"question": "Q", "answer": "A"}])}, headers=student_h)
+            for i in range(4):
+                self.client.post(f"/api/student/submissions/{sub_id}/dialogue", data={"turn": json.dumps({"response": "Insight %d about the text." % i})}, headers=student_h)
+            return sub_id
+
+        sub_id = _complete_dej(stu_h)
+        # DEJ submitted but no path chosen -> 400/409.
+        r = self.client.post(f"/api/student/submissions/{sub_id}/quiz", data={"answers": json.dumps([])}, headers=stu_h)
+        self.assertIn(r.status_code, (400, 409), r.text)
+
+    def test_student_idor_choose_path_and_quiz_cross_student(self):
+        t_h, cls, txt, assign = self._seed_assignment_with_bank()
+        stu_a, stu_a_h = self._join_student(cls["class_code"])
+        stu_b, stu_b_h = self._join_student(cls["class_code"])
+        sub_a = self.client.post(f"/api/student/assignments/{assign['id']}/start", headers=stu_a_h).json()["id"]
+        # Student B cannot choose-path on Student A's submission.
+        self.assertEqual(self.client.post(f"/api/student/submissions/{sub_a}/choose-path", data={"path": "typed"}, headers=stu_b_h).status_code, 404)
+        self.client.post(f"/api/student/submissions/{sub_a}/choose-path", data={"path": "typed"}, headers=stu_a_h)
+        # Student B cannot quiz on Student A's submission.
+        self.assertEqual(self.client.post(f"/api/student/submissions/{sub_a}/quiz", data={"answers": json.dumps([])}, headers=stu_b_h).status_code, 404)
 
     # ---------- 7. Rate Limiting (run last) ----------
     def test_z_rate_limiting_triggers_429(self):
