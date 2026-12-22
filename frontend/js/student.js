@@ -584,7 +584,7 @@
       grid.appendChild(card);
     });
 
-    note.textContent = "All 3 paths are worth 10 pts (3 MCQs = 1 open-ended). Once chosen, your path is locked.";
+    note.textContent = "All paths = 10 pts • 3 MCQs = 1 open-ended";
     document.getElementById("stepBadge").textContent = "Step 0: Choose Path";
     document.getElementById("respondSection").classList.add("hidden");
     document.getElementById("annotationSection").classList.add("hidden");

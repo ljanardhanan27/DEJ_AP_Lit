@@ -58,8 +58,7 @@
         <div id="pathPickerOverlay" class="path-picker hidden" role="dialog" aria-modal="true" aria-labelledby="pathPickerHeading">
           <div class="path-picker-sheet">
             <div class="path-picker-head">
-              <h2 id="pathPickerHeading">Choose how you'll respond</h2>
-              <p class="small">Pick a path. Once chosen, it's locked for this journal.</p>
+              <h2 id="pathPickerHeading">Pick your path</h2>
             </div>
             <div class="path-picker-grid" id="pathPickerGrid"></div>
             <p class="small path-picker-note" id="pathPickerNote"></p>
@@ -141,84 +140,77 @@
           <!-- Annotations (highlight-to-cite + book page) -->
           <section id="annotationSection" class="section hidden" aria-labelledby="annotateHeading">
             <div class="section-head">
-              <img src="assets/motif-scarf.svg" alt="" width="28" height="28">
-              <h3 id="annotateHeading">Journal Entries</h3>
+              <img src="assets/motif-scarf.svg" alt="" width="24" height="24">
+              <h3 id="annotateHeading">Add Quote &amp; Note</h3>
             </div>
-            <p class="small">Highlight a phrase to cite it, add your analysis, and note the book page.</p>
             <div class="form-group">
-              <label for="annotationText">Your Analysis</label>
-              <textarea id="annotationText" rows="3" maxlength="2000" placeholder="What motif, diction choice, or tone shift stands out here?"></textarea>
+              <label for="annotationText">Your note</label>
+              <textarea id="annotationText" rows="2" maxlength="2000" placeholder="Quick thought about your quote..."></textarea>
             </div>
             <div class="form-row">
               <div class="form-group">
-                <label for="quotePage">Book Page / Line</label>
-                <input type="text" id="quotePage" maxlength="30" placeholder="e.g. p. 42 or line 7">
+                <label for="quotePage">Page / line</label>
+                <input type="text" id="quotePage" maxlength="30" placeholder="p. 42">
               </div>
               <div class="form-group" style="display:flex; align-items:flex-end;">
                 <button type="button" class="btn btn-secondary" id="clearQuoteBtn">Clear Quote</button>
               </div>
             </div>
-            <button type="button" class="btn btn-primary btn-auto" id="saveAnnotation">Save Entry</button>
+            <button type="button" class="btn btn-primary btn-auto" id="saveAnnotation">Save</button>
           </section>
 
           <!-- Saved Entries -->
           <section id="savedSection" class="section" aria-labelledby="entriesHeading">
             <div class="section-head">
-              <img src="assets/motif-scarf.svg" alt="" width="28" height="28">
-              <h3 id="entriesHeading">Your Journal Entries</h3>
+              <img src="assets/motif-feather-compass.svg" alt="" width="24" height="24">
+              <h3 id="entriesHeading">Saved</h3>
             </div>
-            <div id="journalEntries"><div class="empty-state">No entries saved yet — capture a quote or thought above!</div></div>
+            <div id="journalEntries"><div class="empty-state">Nothing saved yet.</div></div>
           </section>
         </div>
 
-        <!-- Right: Progress Rail + Actions (sticky on desktop) -->
+        <!-- Right: Compact Progress & Submit Rail -->
         <aside class="panel progress-panel" aria-label="Journal progress and submission">
-          <div>
-            <h2 style="font-size:1.25rem; margin-bottom:12px;">Journal Progress</h2>
-            <div class="progress-card">
-              <div class="progress-item">
-                <span class="label">Path</span>
-                <span class="value" id="progressPath">—</span>
-              </div>
-              <div class="progress-item">
-                <span class="label">Questions</span>
-                <span class="value" id="progressQuestions">0/0</span>
-              </div>
-              <div class="progress-item">
-                <span class="label">Entries</span>
-                <span class="value" id="progressEntries">0</span>
-              </div>
-              <div class="progress-item">
-                <span class="label">Quotes</span>
-                <span class="value" id="progressQuotes">0</span>
-              </div>
-              <div class="progress-item">
-                <span class="label">Final Grade</span>
-                <span class="value" id="progressGrade">—</span>
-              </div>
+          <div class="progress-card">
+            <div class="progress-item">
+              <span class="label">Path</span>
+              <span class="value" id="progressPath">—</span>
+            </div>
+            <div class="progress-item">
+              <span class="label">Questions</span>
+              <span class="value" id="progressQuestions">0/0</span>
+            </div>
+            <div class="progress-item">
+              <span class="label">Entries</span>
+              <span class="value" id="progressEntries">0</span>
+            </div>
+            <div class="progress-item">
+              <span class="label">Quotes</span>
+              <span class="value" id="progressQuotes">0</span>
+            </div>
+            <div class="progress-item">
+              <span class="label">Grade</span>
+              <span class="value" id="progressGrade">—</span>
             </div>
           </div>
 
           <div class="submit-card">
-            <h3>Finish Your Journal</h3>
-            <p class="small">Review your work, add a seminar question, and submit to your teacher.</p>
-            <button type="button" class="btn btn-primary btn-auto" id="openReviewBtn" disabled>Review &amp; Submit DEJ</button>
-            <p id="submitHint" class="small hidden" style="margin-top:8px;">Complete your questions and entries to unlock submission.</p>
+            <button type="button" class="btn btn-forest" id="openReviewBtn" disabled>Review &amp; Submit →</button>
+            <p id="submitHint" class="small hidden" style="margin:8px 0 0; text-align:center;">Finish your questions to submit.</p>
           </div>
 
-          <div class="dispute-card">
-            <h3>Dispute Your Grade</h3>
-            <p class="small">Think your work deserves a closer look? Send a brief note to your teacher.</p>
+          <details class="subtle-details">
+            <summary>Dispute grade</summary>
             <label for="disputeMessage" class="sr-only">Dispute message</label>
-            <textarea id="disputeMessage" rows="3" maxlength="1000" placeholder="Explain what your teacher should reconsider..."></textarea>
-            <button type="button" class="btn btn-secondary" id="submitDispute">Send Dispute</button>
+            <textarea id="disputeMessage" rows="2" maxlength="1000" placeholder="Short note for your teacher..." style="margin-bottom:8px;"></textarea>
+            <button type="button" class="btn btn-secondary btn-sm" id="submitDispute">Send</button>
             <div id="disputeStatusBox" class="dispute-status-box hidden"></div>
-          </div>
+          </details>
 
-          <div class="companion-mini-picker">
-            <h3>Switch Companion</h3>
+          <details class="subtle-details">
+            <summary>Companion</summary>
             <div id="companionMiniPicker"></div>
-          </div>
+          </details>
         </aside>
       </div>
     </main>
@@ -302,8 +294,7 @@
     </div>
 
     <footer class="site-footer">
-      <p class="literary-quip" id="literaryQuip">Long story short, I survived the Socratic dialogue.</p>
-      <p>Your entries are encrypted and stored only for this unit.</p>
+      <p class="literary-quip" id="literaryQuip">All Too Well-Read</p>
     </footer>
   </div>
 
